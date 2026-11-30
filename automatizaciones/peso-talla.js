@@ -624,8 +624,9 @@ async function main() {
               respBenef = '3';
               if (payloadModoAuto.documento) preFiltroBeneficiario = String(payloadModoAuto.documento).trim();
               else if (payloadModoAuto.nombre) preFiltroBeneficiario = String(payloadModoAuto.nombre).trim().toLowerCase();
-              accionRapida = '1';
-              console.log(c.verde('  [ROBOT] Modo individual activado para beneficiario: ' + (preFiltroBeneficiario || 'Manual')));
+              const esModoEditar = payloadModoAuto.tipoAccion === 'EDITAR' || payloadModoAuto.tipoRegistro === 'EDITAR' || payloadModoAuto.modo === 'editar';
+              accionRapida = esModoEditar ? '2' : '1';
+              console.log(c.verde(`  [ROBOT] Modo individual activado (${esModoEditar ? 'EDITAR' : 'NUEVO'}) para beneficiario: ` + (preFiltroBeneficiario || 'Manual')));
           } else {
               respBenef = '1';
               console.log(c.verde('  [ROBOT] Modo masivo activado (Cargue Excel UDS).'));
@@ -817,7 +818,11 @@ async function main() {
               fechaNacimiento: n.fechaNacimiento || null,
               sexo: n.sexo || null
           }));
-          modoExcel = 'MASIVO_NUEVO';
+          const esModoEditar = payloadModoAuto && (payloadModoAuto.tipoAccion === 'EDITAR' || payloadModoAuto.tipoRegistro === 'EDITAR' || payloadModoAuto.modo === 'editar');
+          modoExcel = esModoEditar ? 'MASIVO_EDITAR' : 'MASIVO_NUEVO';
+          if (esModoEditar) {
+              console.log(c.amarillo(`  ✏️ [ROBOT] Configurado en MODO MODIFICAR / CORREGIR TOMAS EXISTENTES.`));
+          }
           idxNinoExcelActual = 0;
           consecutivosDuplicados = 0;
           listaArchivosPendientes = [];
@@ -1720,11 +1725,18 @@ async function main() {
                       });
 
                       let accion = '';
-                      if (accionRapida) {
-                          console.log(c.verde(`  âœ¨ Ejecutando accion automatica: ${accionRapida === '1' ? 'NUEVO' : 'EDITAR'}`));
+                      const esModoEditarAuto = (payloadModoAuto && (payloadModoAuto.tipoAccion === 'EDITAR' || payloadModoAuto.tipoRegistro === 'EDITAR' || payloadModoAuto.modo === 'editar')) || modoExcel === 'MASIVO_EDITAR';
+                      if (esModoEditarAuto) {
+                          accion = '2'; // EDITAR
+                          console.log(c.verde(`  ✏️ [ROBOT] Modo MODIFICAR / EDITAR activado: Seleccionando toma existente para editar`));
+                      } else if (accionRapida) {
+                          console.log(c.verde(`  ✨ Ejecutando accion automatica: ${accionRapida === '1' ? 'NUEVO' : 'EDITAR'}`));
                           accion = accionRapida;
                           accionRapida = null; // Quitar atajo para no hacer bucle si regresamos
                           preFiltroBeneficiario = null;
+                      } else if (payloadModoAuto) {
+                          accion = '1'; // (+) NUEVO por defecto en automatización portal
+                          console.log(c.verde(`  ➕ [ROBOT] Modo NUEVO activado: Creando nueva toma`));
                       } else {
                           console.log(c.amarillo('\n  Que accion deseas realizar?'));
                           console.log(`  [1] Agregar una NUEVA toma (+)`);
@@ -1764,13 +1776,16 @@ async function main() {
                           }
                       } else if (accion.trim() === '2') {
                           let numAccion = -1;
-                          if (modoExcel === 'MASIVO_EDITAR' && ninosExcel[idxNinoExcelActual]) {
+                          if ((modoExcel === 'MASIVO_EDITAR' || esModoEditarAuto) && ninosExcel && ninosExcel[idxNinoExcelActual]) {
                               const ninoInfo = ninosExcel[idxNinoExcelActual];
-                              const targetFechaNorm = normalizarFecha(parsearFecha(String(ninoInfo.fecha)).trim());
-                              let idxCoincidente = listaTomas.findIndex(t => normalizarFecha(t.fechaValoracion || t.fechaToma) === targetFechaNorm);
+                              const targetFechaNorm = ninoInfo.fecha ? normalizarFecha(parsearFecha(String(ninoInfo.fecha)).trim()) : '';
+                              let idxCoincidente = targetFechaNorm ? listaTomas.findIndex(t => normalizarFecha(t.fechaValoracion || t.fechaToma) === targetFechaNorm) : -1;
                               if (idxCoincidente === -1) idxCoincidente = listaTomas.length - 1;
                               numAccion = idxCoincidente + 1;
-                              console.log(c.verde(`  🤖 [Modo Masivo Editar]: Seleccionando automáticamente la toma ${numAccion} (${listaTomas[idxCoincidente].fechaToma}) para editar.`));
+                              console.log(c.verde(`  🤖 [Modo Editar Automático]: Seleccionando automáticamente la toma ${numAccion} (${listaTomas[idxCoincidente].fechaToma}) para editar.`));
+                          } else if (esModoEditarAuto) {
+                              numAccion = listaTomas.length;
+                              console.log(c.verde(`  🤖 [Modo Editar Automático]: Seleccionando automáticamente la toma más reciente ${numAccion} (${listaTomas[numAccion - 1].fechaToma}) para editar.`));
                           } else if (listaTomas.length === 1) {
                               numAccion = 1;
                               console.log(c.amarillo(`  â³ Editando la unica toma existente (${listaTomas[0].fechaToma})...`));
