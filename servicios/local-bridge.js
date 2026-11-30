@@ -39,6 +39,7 @@ const c = {
 
 // ─── Estado: proceso en ejecución ───────────────────────────────────────────
 let procesoActivo = null;
+let comandoActivo = null; // { id, accion, inicio }
 let revisandoComandos = false;
 let ultimaSincronizacion = { radicado: null, timestamp: 0 };
 
@@ -329,7 +330,8 @@ function lanzarRegistroPesoTalla(payload = {}, cmdId = 'auto') {
     }
 
     const payloadPath = path.join(colaDir, `peso_talla_${cmdId}.json`);
-    fs.writeFileSync(payloadPath, JSON.stringify(payload, null, 2), 'utf8');
+    const payloadConCmd = { ...payload, comandoId: cmdId };
+    fs.writeFileSync(payloadPath, JSON.stringify(payloadConCmd, null, 2), 'utf8');
 
     const batPath = path.join(ROOT, 'Registrar_Peso_Talla.bat');
     const args = ['/c', 'start', 'REGISTRO PESO Y TALLA - CUENTAME', 'cmd.exe', '/c', batPath, `--payload=${payloadPath}`];
@@ -391,6 +393,7 @@ function lanzarConsultaBeneficiario(payload = {}, cmdId = 'auto') {
 async function despacharComando(cmd) {
     if (!cmd || !cmd.id) return;
     const accion = cmd.accion || 'EJECUTAR_RAM';
+    comandoActivo = { id: cmd.id, accion, inicio: Date.now() };
 
     try {
         if (accion === 'REGISTRO_PESO_TALLA') {
@@ -575,6 +578,11 @@ async function consultarComandosEnNube() {
 }
 
 async function marcarComandoEnNube(id, estado, mensaje) {
+    if (['COMPLETADO', 'FALLIDO', 'ERROR', 'INTERRUMPIDO', 'CANCELADO', 'SINCRONIZADO'].includes(estado)) {
+        if (comandoActivo && comandoActivo.id === id) {
+            comandoActivo = null;
+        }
+    }
     try {
         const postData = JSON.stringify({ id, estado, mensaje });
         await new Promise((resolve) => {
@@ -597,6 +605,28 @@ async function marcarComandoEnNube(id, estado, mensaje) {
         });
     } catch(e) {}
 }
+
+async function limpiarAlCerrar(motivo) {
+    if (comandoActivo && comandoActivo.id) {
+        const idCmd = comandoActivo.id;
+        comandoActivo = null;
+        log('warn', `⚠️ Cerrando puente local. Marcando comando activo ${idCmd} como FALLIDO...`);
+        try {
+            await marcarComandoEnNube(idCmd, 'FALLIDO', `Robot/Agente cerrado en el PC (${motivo}).`);
+        } catch(e) {}
+    }
+}
+
+process.on('SIGINT', async () => {
+    console.log(c.amarillo('\n\n🛑 Has presionado Ctrl+C. Deteniendo Agente Local...'));
+    await limpiarAlCerrar('Ctrl+C del usuario');
+    process.exit(0);
+});
+
+process.on('SIGTERM', async () => {
+    await limpiarAlCerrar('Proceso terminado');
+    process.exit(0);
+});
 
 // ─── Servidor HTTP Local (127.0.0.1:3939) ────────────────────────────────────
 const server = http.createServer((req, res) => {
@@ -625,6 +655,33 @@ const server = http.createServer((req, res) => {
             mensaje: '🤖 Agente Local activo y listo para ejecutar RAMs.',
             timestamp: new Date().toISOString(),
         });
+    }
+
+    // ── POST / GET /api/marcar-comando ──
+    if (ruta === '/api/marcar-comando') {
+        if (req.method === 'POST') {
+            let data = '';
+            req.on('data', chunk => data += chunk);
+            req.on('end', async () => {
+                try {
+                    const parsed = JSON.parse(data || '{}');
+                    if (parsed.id) {
+                        await marcarComandoEnNube(parsed.id, parsed.estado || 'COMPLETADO', parsed.mensaje || '');
+                        log('ok', `Comando ${parsed.id} reportado como ${parsed.estado} a la Nube.`);
+                    }
+                    return responderJSON(res, 200, { ok: true });
+                } catch(e) {
+                    return responderJSON(res, 500, { ok: false, error: e.message });
+                }
+            });
+            return;
+        } else {
+            if (query.id) {
+                marcarComandoEnNube(query.id, query.estado || 'COMPLETADO', query.mensaje || '');
+                log('ok', `Comando ${query.id} reportado como ${query.estado} a la Nube.`);
+            }
+            return responderJSON(res, 200, { ok: true });
+        }
     }
 
     // ── GET /api/ejecutar-ram ──

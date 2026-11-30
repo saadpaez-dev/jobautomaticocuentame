@@ -544,15 +544,55 @@ async function main() {
     }
   }
 
+  let procesoFinalizadoOk = false;
+  const getArg = (name) => {
+    const prefix = '--' + name + '=';
+    const item = process.argv.find(a => a.startsWith(prefix));
+    if (item) return item.substring(prefix.length).replace(/^"(.*)"$/, '$1');
+    const idx = process.argv.indexOf('--' + name);
+    if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1].replace(/^"(.*)"$/, '$1');
+    return null;
+  };
+
+  const reportarFinComando = async (estado, mensaje) => {
+    const cid = (payloadModoAuto && (payloadModoAuto.comandoId || payloadModoAuto.id)) || getArg('cmdId') || getArg('comandoId');
+    if (!cid) return;
+    try {
+      const payloadData = JSON.stringify({ id: cid, estado, mensaje });
+      const httpMod = require('http');
+      const reqLocal = httpMod.request({
+        hostname: '127.0.0.1',
+        port: 3939,
+        path: '/api/marcar-comando',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadData) },
+        timeout: 2500
+      }, (res) => { res.on('data', () => {}); });
+      reqLocal.on('error', () => {});
+      reqLocal.write(payloadData);
+      reqLocal.end();
+
+      const httpsMod = require('https');
+      const reqRender = httpsMod.request(new URL('https://portal-cuentame.onrender.com/api/admin/agente/marcar-comando'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadData) },
+        timeout: 4000
+      }, (res) => { res.on('data', () => {}); });
+      reqRender.on('error', () => {});
+      reqRender.write(payloadData);
+      reqRender.end();
+    } catch(e) {}
+  };
+
+  process.on('SIGINT', async () => {
+    console.log(c.rojo('\n\n  ⚠️ [INTERRUPCIÓN] Has presionado Ctrl+C. Deteniendo el robot...'));
+    if (!procesoFinalizadoOk) {
+      await reportarFinComando('FALLIDO', 'Interrumpido manualmente por el usuario en consola (Ctrl+C).');
+    }
+    process.exit(130);
+  });
+
   if (!payloadModoAuto) {
-    const getArg = (name) => {
-      const prefix = '--' + name + '=';
-      const item = process.argv.find(a => a.startsWith(prefix));
-      if (item) return item.substring(prefix.length).replace(/^"(.*)"$/, '$1');
-      const idx = process.argv.indexOf('--' + name);
-      if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1].replace(/^"(.*)"$/, '$1');
-      return null;
-    };
     const asocArg = getArg('asociacion');
     const jardinArg = getArg('jardin');
     const docArg = getArg('documento');
@@ -562,7 +602,8 @@ async function main() {
         asociacion: asocArg,
         nombreUds: jardinArg,
         documento: docArg,
-        modo: modoArg || 'masivo'
+        modo: modoArg || 'masivo',
+        comandoId: getArg('cmdId') || getArg('comandoId') || null
       };
     }
   }
@@ -834,6 +875,7 @@ async function main() {
           let listaArchivos = obtenerRutasExcelMultiples();
           if (payloadModoAuto && listaArchivos.length === 0) {
               console.log(c.rojo('  ❌ [ROBOT] No se encontraron archivos de Excel válidos para procesar en modo automático.'));
+              await reportarFinComando('FALLIDO', 'No se encontraron archivos de Excel válidos en el PC.');
               salirModulo = true;
               break;
           }
@@ -1310,6 +1352,8 @@ async function main() {
                   if (payloadModoAuto) {
                       const modoTxt = payloadModoAuto.modo === 'individual' ? 'individual' : 'masivo';
                       console.log(c.verde(`\n  ✅ [ROBOT] ¡Registro ${modoTxt} de Peso y Talla completado con éxito en Cuéntame!`));
+                      procesoFinalizadoOk = true;
+                      await reportarFinComando('COMPLETADO', `Registro de Peso y Talla (${modoTxt}) completado con éxito en Cuéntame.`);
                       salirModulo = true;
                       modoExcel = null;
                       break;
@@ -2560,16 +2604,20 @@ async function main() {
                        break;
                    }
                } // fin while (true) 3
-           } catch (err) {
-               console.log(c.rojo(`  âŒ Error al abrir formulario del nino: ${err.message}`));
-           }
-       } // fin while (true) 2
-   } // fin while (true) 1
+            } catch (err) {
+                console.log(c.rojo(`  ❌ Error al abrir formulario del nino: ${err.message}`));
+            }
+        } // fin while (true) 2
+    } // fin while (true) 1
 } catch (err) {
-    console.error(c.rojo(`\n  âŒ Error en el proceso: ${err.message}`));
+    console.error(c.rojo(`\n  ❌ Error en el proceso: ${err.message}`));
+    await reportarFinComando('FALLIDO', `Error en Cuéntame: ${err.message}`);
   } finally {
+    if (!procesoFinalizadoOk && payloadModoAuto) {
+        await reportarFinComando('FALLIDO', 'El robot de Peso y Talla finalizó sin completar el registro.');
+    }
     if (browser) await browser.close().catch(() => {});
-    process.exit(0);
+    process.exit(procesoFinalizadoOk ? 0 : 1);
   }
 }
 
