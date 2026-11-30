@@ -182,11 +182,13 @@ async function navegarADesvincular(page) {
 
     // Clic en el botón de Desvincular (-)
     console.log(c.cyan('  🖱️ Haciendo clic en Desvincular...'));
-    const btnDesvincular = contentFrame.locator('img[src*="delete.gif"], a[id*="btnDesvincular"]').first();
-    if (await btnDesvincular.count() > 0 && await btnDesvincular.isVisible()) {
-        await esperarPostBackReactivo(page, async () => {
-            await btnDesvincular.click();
-        });
+    const btnDesvincular = contentFrame.locator('img[src*="delete.gif"], a[id*="btnDesvincular"], input[id*="btnDesvincular"], a[title*="Desvincular"]').first();
+    await btnDesvincular.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    if (await btnDesvincular.isVisible().catch(() => false)) {
+        await btnDesvincular.click().catch(() => btnDesvincular.evaluate(node => node.click()));
+        // Esperar reactivamente a que los selectores del formulario de desvinculación aparezcan en pantalla
+        await contentFrame.locator('select[id*="AreaMisional"], select').first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(300);
     }
     return contentFrame;
 }
@@ -366,9 +368,7 @@ async function capturarJardin({ page, ascObj, jardinObj, forzar = false }) {
     console.log(c.gris('    • Consultando beneficiarios...'));
     const btnConsultar = contentFrame.locator('input[type="submit"][value*="Consultar beneficiario"], input[id*="btnBuscar"]').first();
     if (await btnConsultar.count() > 0 && await btnConsultar.isVisible()) {
-        await esperarPostBackReactivo(page, async () => {
-            await btnConsultar.click();
-        });
+        await btnConsultar.click().catch(() => btnConsultar.evaluate(node => node.click()));
     }
 
     contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
