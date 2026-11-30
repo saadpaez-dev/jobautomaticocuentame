@@ -466,13 +466,45 @@ async function seleccionarSSRSMultiReactivo(page, reportFrame, labelOId, desired
   const targetLabel = removeAccents(labelOId);
 
   try {
-    // 1. Encontrar control dropdown button
+    // 1. Encontrar control dropdown button y su baseId
     const controlInfo = await reportFrame.evaluate(({ targetLabel, labelOId }) => {
       const norm = (str) => (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u00a0\s]+/g, " ").replace(/[*:]/g, "").toUpperCase().trim();
       const target = norm(labelOId || targetLabel);
 
-      let btn = document.getElementById(labelOId) || document.getElementById(`${labelOId}_ddDropDownButton`);
-      if (!btn) {
+      let btn = null;
+      let baseId = '';
+
+      // A. ID exacto o con sufijo _ddDropDownButton
+      const directEl = document.getElementById(labelOId);
+      if (directEl) {
+        if (directEl.id.includes('_ddDropDownButton')) {
+          btn = directEl;
+          baseId = directEl.id.replace('_ddDropDownButton', '');
+        } else {
+          // Buscar el botón dropdown dentro del elemento contenedor
+          const childBtn = directEl.querySelector('div[id*="ddDropDownButton"], input[id*="ddDropDownButton"], a[id*="ddDropDownButton"], div[id*="DropDown"]') ||
+                           document.getElementById(`${labelOId}_ddDropDownButton`);
+          if (childBtn) {
+            btn = childBtn;
+            baseId = labelOId.replace('_ddDropDownButton', '');
+          } else {
+            btn = directEl;
+            baseId = labelOId.replace('_ddDropDownButton', '');
+          }
+        }
+      }
+
+      // B. Si aún no hay botón, intentar buscar `${labelOId}_ddDropDownButton` directamente
+      if (!btn || btn.id === labelOId) {
+        const dropBtn = document.getElementById(`${labelOId}_ddDropDownButton`);
+        if (dropBtn) {
+          btn = dropBtn;
+          baseId = labelOId;
+        }
+      }
+
+      // C. Búsqueda celda a celda por texto de etiqueta
+      if (!btn || btn.id === labelOId) {
         const allTds = Array.from(document.querySelectorAll('td'));
         for (const td of allTds) {
           if (td.querySelector('select, input[type="text"], div[id*="ddDropDownButton"]')) continue;
@@ -480,14 +512,19 @@ async function seleccionarSSRSMultiReactivo(page, reportFrame, labelOId, desired
           if (text && (text === target || text.startsWith(target) || target.startsWith(text))) {
             const nextTd = td.nextElementSibling;
             if (nextTd) {
-              btn = nextTd.querySelector('div[id*="ddDropDownButton"], input[id*="ddDropDownButton"]');
-              if (btn) break;
+              const b = nextTd.querySelector('div[id*="ddDropDownButton"], input[id*="ddDropDownButton"], div[id*="DropDown"]');
+              if (b) {
+                btn = b;
+                baseId = b.id.replace('_ddDropDownButton', '');
+                break;
+              }
             }
           }
         }
       }
 
-      if (!btn) {
+      // D. Búsqueda por label o span
+      if (!btn || btn.id === labelOId) {
         const allLabels = Array.from(document.querySelectorAll('label, span'));
         for (const lbl of allLabels) {
           if (lbl.children.length > 0) continue;
@@ -495,18 +532,36 @@ async function seleccionarSSRSMultiReactivo(page, reportFrame, labelOId, desired
           if (text && (text === target || text.startsWith(target))) {
             const parentTd = lbl.closest('td');
             if (parentTd && parentTd.nextElementSibling) {
-              btn = parentTd.nextElementSibling.querySelector('div[id*="ddDropDownButton"], input[id*="ddDropDownButton"]');
-              if (btn) break;
+              const b = parentTd.nextElementSibling.querySelector('div[id*="ddDropDownButton"], input[id*="ddDropDownButton"], div[id*="DropDown"]');
+              if (b) {
+                btn = b;
+                baseId = b.id.replace('_ddDropDownButton', '');
+                break;
+              }
             }
           }
         }
       }
 
-      if (!btn) return null;
-      btn.disabled = false;
-      btn.removeAttribute('disabled');
-      const baseId = btn.id.replace('_ddDropDownButton', '');
-      return { btnId: btn.id, baseId };
+      if (!btn && !baseId) return null;
+      if (!baseId && btn) baseId = btn.id.replace('_ddDropDownButton', '');
+      const btnFinalId = (btn && btn.id.includes('_ddDropDownButton')) ? btn.id : `${baseId}_ddDropDownButton`;
+
+      // Habilitar controles si estuvieran desactivados por ASP.NET
+      const btnEl = document.getElementById(btnFinalId) || btn;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.removeAttribute('disabled');
+        btnEl.classList.remove('aspNetDisabled');
+      }
+      const txtEl = document.getElementById(`${baseId}_txtValue`);
+      if (txtEl) {
+        txtEl.disabled = false;
+        txtEl.removeAttribute('disabled');
+        txtEl.classList.remove('aspNetDisabled');
+      }
+
+      return { btnId: btnFinalId, baseId };
     }, { targetLabel, labelOId });
 
     if (!controlInfo) {
@@ -518,85 +573,146 @@ async function seleccionarSSRSMultiReactivo(page, reportFrame, labelOId, desired
     const divDropDownId = `${baseId}_divDropDown`;
     const txtValueId = `${baseId}_txtValue`;
 
-    // 2. Abrir dropdown
-    const btnLoc = reportFrame.locator(`#${btnId}`);
-    await btnLoc.click({ force: true }).catch(() => btnLoc.evaluate(b => b.click()));
+    // 2. Abrir dropdown haciendo clic en el botón desplegable
+    const btnLoc = reportFrame.locator(`#${btnId}, #${baseId}_ddDropDownButton, div[id*="${baseId}"][id*="ddDropDownButton"]`).first();
+    let divVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
 
-    // Esperar a que el contenedor de dropdown esté visible
-    await reportFrame.locator(`#${divDropDownId}`).waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    if (!divVis) {
+      if (await btnLoc.count() > 0) {
+        await btnLoc.click({ force: true }).catch(() => btnLoc.evaluate(b => b.click()));
+      } else {
+        await reportFrame.evaluate(({ btnId, baseId }) => {
+          const b = document.getElementById(btnId) || document.getElementById(`${baseId}_ddDropDownButton`);
+          if (b) {
+            b.click();
+            if (b.onclick) b.onclick();
+          }
+        }, { btnId, baseId });
+      }
+      await reportFrame.waitForTimeout(400);
+      divVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
+    }
 
-    // 3. Marcar los checkboxes solicitados
+    // Si aún no está visible, forzar visualización mediante DOM
+    if (!divVis) {
+      await reportFrame.evaluate(({ divDropDownId }) => {
+        const div = document.getElementById(divDropDownId);
+        if (div) {
+          div.style.display = 'block';
+          div.style.visibility = 'visible';
+        }
+      }, { divDropDownId });
+      await reportFrame.waitForTimeout(300);
+    }
+
+    // 3. Marcar los checkboxes solicitados en el dropdown
     const targetVals = String(desiredValues).split(',').map(v => removeAccents(v)).filter(Boolean);
-    const isSelectAll = (desiredValues === '(Select All)' || desiredValues === '(Check All)');
+    const isSelectAll = (desiredValues === '(Select All)' || desiredValues === '(Check All)' || String(desiredValues).toLowerCase().includes('all') || String(desiredValues).toLowerCase().includes('todo'));
 
-    await reportFrame.evaluate(({ divDropDownId, targetVals, isSelectAll }) => {
+    const checkResult = await reportFrame.evaluate(({ divDropDownId, targetVals, isSelectAll }) => {
       const norm = (str) => (str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u00a0\s]+/g, " ").replace(/[*:]/g, "").toUpperCase().trim();
       const div = document.getElementById(divDropDownId);
-      if (!div) return;
+      if (!div) return { ok: false, msg: 'divDropDown no existe' };
 
-      const labels = Array.from(div.querySelectorAll('label'));
-      const getCheckbox = (lbl) => {
-        let chk = document.getElementById(lbl.htmlFor);
-        if (!chk) chk = lbl.querySelector('input[type="checkbox"]');
-        if (!chk && lbl.previousElementSibling?.type === 'checkbox') chk = lbl.previousElementSibling;
-        if (!chk && lbl.parentElement) chk = lbl.parentElement.querySelector('input[type="checkbox"]');
-        return chk;
-      };
+      const chks = Array.from(div.querySelectorAll('input[type="checkbox"]'));
+      if (chks.length === 0) return { ok: false, msg: 'No se encontraron checkboxes en divDropDown' };
 
-      const selectAllLabel = labels.find(l => {
-        const t = norm(l.innerText);
-        return t.includes('SELECT ALL') || t.includes('SELECCIONAR TODO') || t.includes('CHECK ALL');
+      // Extraer pares de checkbox y texto por fila o contenedor
+      const items = chks.map((chk, i) => {
+        const tr = chk.closest('tr') || chk.parentElement;
+        const text = norm(tr ? tr.innerText : '');
+        return { chk, text, index: i };
       });
 
+      // Encontrar el checkbox "Select All"
+      let selectAllItem = items.find(it => it.text.includes('SELECT ALL') || it.text.includes('CHECK ALL') || it.text.includes('SELECCIONAR TODO') || it.text.includes('SELECCIONAR'));
+      if (!selectAllItem && items.length > 0) {
+        selectAllItem = items[0]; // En SSRS el primer checkbox siempre es Select All
+      }
+
       if (isSelectAll) {
-        if (selectAllLabel) {
-          const chk = getCheckbox(selectAllLabel);
-          if (chk && !chk.checked) chk.click();
+        if (selectAllItem) {
+          if (!selectAllItem.chk.checked) {
+            selectAllItem.chk.click();
+          }
+          selectAllItem.chk.checked = true;
+          selectAllItem.chk.dispatchEvent(new Event('change', { bubbles: true }));
         }
+        // Asegurar que todos los demás queden marcados
+        items.forEach(it => {
+          if (!it.chk.checked) {
+            it.chk.click();
+            it.chk.checked = true;
+            it.chk.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
+        return { ok: true, total: items.length, selectAll: true };
       } else {
-        if (selectAllLabel) {
-          const chk = getCheckbox(selectAllLabel);
-          if (chk && chk.checked) chk.click();
+        if (selectAllItem && selectAllItem.chk.checked) {
+          selectAllItem.chk.click();
+          selectAllItem.chk.checked = false;
+          selectAllItem.chk.dispatchEvent(new Event('change', { bubbles: true }));
         }
+
         const STOPWORDS = new Set(['DE', 'DEL', 'LA', 'LAS', 'EL', 'LOS', 'EN', 'Y', 'O', 'ASOCIACION', 'PROGRAMA', 'PADRES', 'USUARIOS', 'HOGARES', 'BIENESTAR', 'BARRIO']);
-        for (const lbl of labels) {
-          const txt = norm(lbl.innerText);
-          if (txt.includes('SELECT ALL') || txt.includes('SELECCIONAR TODO') || txt.includes('CHECK ALL')) continue;
-          
-          let coincide = targetVals.some(t => txt === t || txt.startsWith(t) || txt.includes(t) || t.includes(txt));
+        let marcados = 0;
+        items.forEach(it => {
+          if (it === selectAllItem) return;
+          let coincide = targetVals.some(t => it.text === t || it.text.startsWith(t) || it.text.includes(t) || t.includes(it.text));
           if (!coincide) {
             const words = targetVals.map(tv => tv.split(/[\s,.-]+/).filter(w => w.length > 3 && !STOPWORDS.has(w))).flat();
             if (words.length > 0) {
-              coincide = words.some(w => txt.includes(w));
+              coincide = words.some(w => it.text.includes(w));
             }
           }
-          const chk = getCheckbox(lbl);
-          if (chk) {
-            if (coincide && !chk.checked) chk.click();
-            else if (!coincide && chk.checked) chk.click();
+          if (coincide) {
+            if (!it.chk.checked) it.chk.click();
+            it.chk.checked = true;
+            it.chk.dispatchEvent(new Event('change', { bubbles: true }));
+            marcados++;
+          } else {
+            if (it.chk.checked) it.chk.click();
+            it.chk.checked = false;
+            it.chk.dispatchEvent(new Event('change', { bubbles: true }));
           }
-        }
+        });
+        return { ok: true, total: items.length, marcados };
       }
     }, { divDropDownId, targetVals, isSelectAll });
 
-    // 4. Cerrar dropdown haciendo clic en el botón de nuevo o fuera
-    const isVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
-    if (isVis) {
-      await btnLoc.click({ force: true }).catch(() => {});
-      await reportFrame.waitForTimeout(200);
-      const stillVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
-      if (stillVis) {
-        await reportFrame.locator('body').click().catch(() => {});
+    // 4. Cerrar dropdown: Clic en el botón para que SSRS ejecute su cierre y actualice txtValue
+    divVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
+    if (divVis) {
+      if (await btnLoc.count() > 0) {
+        await btnLoc.click({ force: true }).catch(() => {});
       }
+      await reportFrame.waitForTimeout(300);
+      divVis = await reportFrame.locator(`#${divDropDownId}`).isVisible().catch(() => false);
+      if (divVis) {
+        await reportFrame.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => {});
+        await reportFrame.waitForTimeout(300);
+      }
+      await reportFrame.evaluate(({ divDropDownId }) => {
+        const div = document.getElementById(divDropDownId);
+        if (div) div.style.display = 'none';
+      }, { divDropDownId });
     }
-    await reportFrame.locator(`#${divDropDownId}`).waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {});
+
+    // Asegurar que el txtValue tenga el texto correspondiente
+    await reportFrame.evaluate(({ txtValueId, isSelectAll, desiredValues }) => {
+      const txt = document.getElementById(txtValueId);
+      if (txt && (!txt.value || txt.value.trim() === '')) {
+        txt.value = isSelectAll ? '(Select All)' : String(desiredValues);
+        txt.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, { txtValueId, isSelectAll, desiredValues });
 
     // Esperar a que el postback que pueda disparar el multi-select termine limpiamente
-    await esperarPostBackSSRS(page, reportFrame, 6000);
+    await esperarPostBackSSRS(page, reportFrame, 15000);
 
     const valTxt = await reportFrame.locator(`#${txtValueId}`).inputValue().catch(() => '');
     const totalMs = Date.now() - t0;
-    console.log(c.verde(`    ⚡ [SSRS Multi reactivo] "${labelOId}" -> [${valTxt || desiredValues}] (${totalMs}ms)`));
+    console.log(c.verde(`    ⚡ [SSRS Multi reactivo] "${labelOId}" -> [${valTxt || (isSelectAll ? '(Select All)' : desiredValues)}] (${totalMs}ms)`));
     return true;
 
   } catch (err) {

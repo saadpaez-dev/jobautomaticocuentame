@@ -589,10 +589,27 @@ async function main() {
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl07_ddValue', '2024'); 
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl09_ddValue', asc.numeroContrato);
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl11_ddValue', '2026');
-                    await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl13', '(Check All)');
+                    
+                    // Servicio *: Multi-select con (Select All)
+                    const okServicio = await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl13', '(Select All)') ||
+                                       await seleccionarSSRSMultiByLabel('Servicio', '(Select All)');
+                    await reportPage.waitForTimeout(800);
+                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+
+                    // Centro Zonal de la UDS *
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl15_ddValue', obtenerCentroZonal(asc));
-                    await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl19', '(Select All)');
+                    await reportPage.waitForTimeout(800);
+                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+
+                    // Unidad de servicio*: Multi-select con (Select All)
+                    const okUds = await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl19', '(Select All)') ||
+                                  await seleccionarSSRSMultiByLabel('Unidad de servicio', '(Select All)');
+                    await reportPage.waitForTimeout(800);
+                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+
+                    // Mes de Atención *
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl21_ddValue', mesAtencion);
+                    // Estado *
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl23_ddValue', 'Todos');
                 } else if (opcionReporte === 4) {
                     console.log('    👉 Llenando filtros de Unidades de servicio...');
