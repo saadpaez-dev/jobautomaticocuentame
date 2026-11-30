@@ -65,7 +65,7 @@ async function enviarPantallazoARender(asociacion, filename, buffer) {
 }
 
 async function sincronizarBasePantallazos(opciones = {}) {
-    const { silent = false } = opciones;
+    const { silent = false, asociacion = null, jardin = null, archivos = null } = opciones;
     const dirBase = path.join(__dirname, '..', 'docs', 'pantallazos');
 
     if (!silent) {
@@ -74,6 +74,8 @@ async function sincronizarBasePantallazos(opciones = {}) {
         console.log(c.negrita(c.cyan('╚══════════════════════════════════════════════════════════════╝\n')));
         console.log(c.gris(`Directorio origen: ${dirBase}`));
         console.log(c.gris(`Destino en la nube: ${RENDER_API}\n`));
+        if (jardin) console.log(c.amarillo(`🎯 Filtro activo por Jardín: ${jardin}`));
+        if (asociacion) console.log(c.amarillo(`🏢 Filtro activo por Asociación: ${asociacion}`));
     }
 
     if (!fs.existsSync(dirBase)) {
@@ -81,20 +83,44 @@ async function sincronizarBasePantallazos(opciones = {}) {
         return { total: 0, sincronizados: 0 };
     }
 
-    const subdirs = fs.readdirSync(dirBase).filter(f => {
-        try { return fs.statSync(path.join(dirBase, f)).isDirectory(); } catch(e) { return false; }
-    });
+    let listaArchivos = [];
 
-    const listaArchivos = [];
-    for (const asoc of subdirs) {
-        const dirAsoc = path.join(dirBase, asoc);
-        const files = fs.readdirSync(dirAsoc).filter(f => f.endsWith('.png') || f.endsWith('.jpg'));
-        for (const f of files) {
-            listaArchivos.push({
-                asociacion: asoc,
-                filename: f,
-                fullPath: path.join(dirAsoc, f)
+    if (archivos && Array.isArray(archivos) && archivos.length > 0) {
+        listaArchivos = archivos;
+    } else {
+        const subdirs = fs.readdirSync(dirBase).filter(f => {
+            try { return fs.statSync(path.join(dirBase, f)).isDirectory(); } catch(e) { return false; }
+        });
+
+        let subdirsFiltrados = subdirs;
+        if (asociacion) {
+            const cleanAsoc = asociacion.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+            const mat = subdirs.filter(s => {
+                const cleanS = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                return cleanS.includes(cleanAsoc) || cleanAsoc.includes(cleanS);
             });
+            if (mat.length > 0) subdirsFiltrados = mat;
+        }
+
+        for (const asoc of subdirsFiltrados) {
+            const dirAsoc = path.join(dirBase, asoc);
+            let files = fs.readdirSync(dirAsoc).filter(f => f.endsWith('.png') || f.endsWith('.jpg'));
+
+            if (jardin) {
+                const cleanJ = jardin.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                files = files.filter(f => {
+                    const cleanF = f.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+                    return cleanF.includes(cleanJ);
+                });
+            }
+
+            for (const f of files) {
+                listaArchivos.push({
+                    asociacion: asoc,
+                    filename: f,
+                    fullPath: path.join(dirAsoc, f)
+                });
+            }
         }
     }
 

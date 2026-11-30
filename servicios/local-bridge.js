@@ -128,7 +128,8 @@ function lanzarCapturaPantallazo(payload = {}, cmdId = 'auto') {
     const colaDir = path.join(ROOT, 'logs', 'cola_comandos');
     if (!fs.existsSync(colaDir)) fs.mkdirSync(colaDir, { recursive: true });
     const payloadPath = path.join(colaDir, `pantallazo_${cmdId}.json`);
-    fs.writeFileSync(payloadPath, JSON.stringify(payload, null, 2), 'utf8');
+    const payloadConCmd = { ...payload, comandoId: cmdId };
+    fs.writeFileSync(payloadPath, JSON.stringify(payloadConCmd, null, 2), 'utf8');
 
     const batPath = path.join(ROOT, 'Capturar_Pantallazos.bat');
     const args = ['/c', 'start', 'CAPTURANDO PANTALLAZOS (BENEFICIARIOS ACTIVOS) - CUENTAME', 'cmd.exe', '/c', batPath, '--payload', payloadPath];

@@ -545,6 +545,46 @@ async function main() {
     const { porAsociacion } = leerJardines(RUTA_EXCEL);
     const asociaciones = Object.values(porAsociacion).filter(a => a.numeroContrato);
 
+    let comandoIdGlobal = null;
+    let procesoFinalizadoOk = false;
+
+    const reportarFinComando = async (estado, mensaje) => {
+        if (!comandoIdGlobal) return;
+        try {
+            const payloadData = JSON.stringify({ id: comandoIdGlobal, estado, mensaje });
+            const httpMod = require('http');
+            const reqLocal = httpMod.request({
+                hostname: '127.0.0.1',
+                port: 3939,
+                path: '/api/marcar-comando',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadData) },
+                timeout: 2500
+            }, (res) => { res.on('data', () => {}); });
+            reqLocal.on('error', () => {});
+            reqLocal.write(payloadData);
+            reqLocal.end();
+
+            const httpsMod = require('https');
+            const reqRender = httpsMod.request(new URL('https://portal-cuentame.onrender.com/api/admin/agente/marcar-comando'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payloadData) },
+                timeout: 4000
+            }, (res) => { res.on('data', () => {}); });
+            reqRender.on('error', () => {});
+            reqRender.write(payloadData);
+            reqRender.end();
+        } catch(e) {}
+    };
+
+    process.on('SIGINT', async () => {
+        console.log(c.rojo('\n\n  ⚠️ [INTERRUPCIÓN] Has presionado Ctrl+C. Deteniendo la captura...'));
+        if (!procesoFinalizadoOk) {
+            await reportarFinComando('FALLIDO', 'Interrumpido manualmente por el usuario en consola (Ctrl+C).');
+        }
+        process.exit(130);
+    });
+
     // Parsear argumentos CLI
     const args = process.argv.slice(2);
     let argAsoc = null;
@@ -564,8 +604,11 @@ async function main() {
                     argCodigoUds = pData.codigoUds || pData.codigo || null;
                     argMasivo = Boolean(pData.masivo);
                     if (pData.forzar !== false) forzar = true;
+                    if (pData.comandoId || pData.id) comandoIdGlobal = pData.comandoId || pData.id;
                 } catch(e) {}
             }
+        } else if (args[i] === '--cmdId' || args[i] === '--comandoId') {
+            comandoIdGlobal = args[++i];
         } else if (args[i] === '--asociacion' && args[i + 1]) {
             argAsoc = args[++i].replace(/^["'\\]+|["'\\]+$/g, '');
         } else if (args[i] === '--jardin' && args[i + 1]) {
@@ -716,6 +759,7 @@ async function main() {
     let exitosos = 0;
     let omitidos = 0;
     let errores = 0;
+    const archivosCapturados = [];
 
     for (let aIdx = 0; aIdx < planEjecucion.length; aIdx++) {
         const item = planEjecucion[aIdx];
@@ -742,6 +786,25 @@ async function main() {
                         omitidos++;
                     } else if (res && res.success) {
                         exitosos++;
+                        if (res.pathJob && fs.existsSync(res.pathJob)) {
+                            const asocFolder = sanitizarNombreArchivo(asc.nombreCorto);
+                            archivosCapturados.push({
+                                asociacion: asocFolder,
+                                filename: res.filename,
+                                fullPath: res.pathJob
+                            });
+                            if (res.partes && Array.isArray(res.partes)) {
+                                for (const p of res.partes) {
+                                    if (p.pathJob && fs.existsSync(p.pathJob)) {
+                                        archivosCapturados.push({
+                                            asociacion: asocFolder,
+                                            filename: p.filename,
+                                            fullPath: p.pathJob
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         errores++;
                     }
@@ -759,7 +822,7 @@ async function main() {
     }
 
     console.log(c.negrita(c.verde(`\n╔══════════════════════════════════════════════════════════════╗`)));
-    console.log(c.negrita(c.verde(`║              🎉 RESUMEN DE CAPTURA MASIVA                   ║`)));
+    console.log(c.negrita(c.verde(`║              🎉 RESUMEN DE CAPTURA                          ║`)));
     console.log(c.negrita(c.verde(`╠══════════════════════════════════════════════════════════════╣`)));
     console.log(c.verde(`║  ✅ Pantallazos nuevos capturados:   ${String(exitosos).padEnd(23)}║`));
     console.log(c.cyan(`║  ⏭️  Omitidos (ya existían en disco):  ${String(omitidos).padEnd(23)}║`));
@@ -769,10 +832,24 @@ async function main() {
 
     try {
         const { sincronizarBasePantallazos } = require('../servicios/sincronizar-base-pantallazos');
-        console.log(c.cyan('🔄 Sincronizando nuevos pantallazos con la nube de Render...'));
-        await sincronizarBasePantallazos();
-    } catch(e) {}
+        if (argMasivo) {
+            console.log(c.cyan('🔄 Sincronizando base masiva de pantallazos con la nube de Render...'));
+            await sincronizarBasePantallazos();
+        } else if (archivosCapturados.length > 0) {
+            console.log(c.cyan(`🔄 Sincronizando ${archivosCapturados.length} pantallazo(s) actualizado(s) con la nube de Render...`));
+            await sincronizarBasePantallazos({ archivos: archivosCapturados });
+        } else if (argJardin || argCodigoUds) {
+            console.log(c.cyan(`🔄 Sincronizando pantallazos del jardín seleccionado con la nube de Render...`));
+            await sincronizarBasePantallazos({ asociacion: argAsoc, jardin: argJardin });
+        } else {
+            await sincronizarBasePantallazos();
+        }
+    } catch(e) {
+        console.error('Error sincronizando con Render:', e.message);
+    }
 
+    procesoFinalizadoOk = true;
+    await reportarFinComando('COMPLETADO', `Pantallazo ${argJardin ? 'de ' + argJardin : ''} capturado y sincronizado con éxito.`);
     process.exit(0);
 }
 
