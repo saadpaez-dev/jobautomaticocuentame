@@ -67,6 +67,55 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
   }
 }
 
+async function subirReporteANube(opcionReporte, asc, savePath) {
+  if (!savePath || !fs.existsSync(savePath)) return;
+  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : null));
+  if (!tipo) return;
+  try {
+    const http = require('http');
+    const https = require('https');
+    const renderBase = process.env.RENDER_API || 'https://portal-cuentame.onrender.com';
+    const targetUrl = `${renderBase}/api/admin/subir-reporte-bd`;
+    const u = new URL(targetUrl);
+    const transport = u.protocol === 'https:' ? https : http;
+    const base64Data = fs.readFileSync(savePath).toString('base64');
+    const postData = JSON.stringify({
+      nombreArchivo: path.basename(savePath),
+      base64Data,
+      tipo,
+      asociacionForzada: asc.nombreCorto || ''
+    });
+
+    await new Promise((resolve) => {
+      const req = transport.request({
+        hostname: u.hostname,
+        port: u.port || (u.protocol === 'https:' ? 443 : 80),
+        path: u.pathname,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(postData)
+        },
+        timeout: 45000
+      }, (res) => {
+        res.on('data', () => {});
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            console.log(c.verde(`    ☁️  Reporte sincronizado al instante con la nube (${tipo.toUpperCase()} - ${asc.nombreCorto})`));
+          }
+          resolve();
+        });
+      });
+      req.on('error', () => resolve());
+      req.on('timeout', () => { req.destroy(); resolve(); });
+      req.write(postData);
+      req.end();
+    });
+  } catch (eUp) {
+    console.log(c.amarillo(`    ⚠️ No se pudo subir en vivo a la nube: ${eUp.message}`));
+  }
+}
+
 // ─────────────────────────────────────────────────────────────
 // Script Principal
 // ─────────────────────────────────────────────────────────────
@@ -123,15 +172,23 @@ async function main() {
       } else if (opc === 8) {
           esActualizarMaster = true;
           reportesAProcesar = [1, 2, 3];
+      } else if (opc === 9 || opc === 10) {
+          esActualizarMaster = true;
+          reportesAProcesar = [];
       } else {
           reportesAProcesar = [opc];
       }
 
       if (asocCLI && asocCLI.toUpperCase() !== 'TODAS' && asocCLI.toUpperCase() !== 'ALL') {
-          const matchAsc = asociaciones.find(a => 
-              (a.nombreCorto || '').toUpperCase() === asocCLI.toUpperCase() ||
-              (a.nombre || '').toUpperCase().includes(asocCLI.toUpperCase())
-          );
+          const targetUpper = asocCLI.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+          const matchAsc = asociaciones.find(a => {
+              const nc = (a.nombreCorto || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+              if (nc === targetUpper) return true;
+              if ((nc.includes('BRISAS') && !targetUpper.includes('BRISAS')) || (!nc.includes('BRISAS') && targetUpper.includes('BRISAS'))) {
+                  return false;
+              }
+              return nc.includes(targetUpper) || (a.nombre || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(targetUpper);
+          });
           asociacionesSeleccionadas = matchAsc ? [matchAsc] : asociaciones;
       } else {
           asociacionesSeleccionadas = asociaciones;
@@ -490,7 +547,7 @@ async function main() {
                 const chkLocator = reportFrame.locator('input[id*="ctl17_cbNull"], input[id*="cbNull"]').first();
                 if (await chkLocator.count() > 0 && !(await chkLocator.isChecked().catch(() => false))) {
                     await chkLocator.check().catch(() => chkLocator.evaluate(n => n.checked = true));
-                    await mainPage.waitForTimeout(600);
+                    await esperarSSRSAsyncWait(reportFrame, 12000);
                 }
             } catch(e) {}
 
@@ -529,7 +586,9 @@ async function main() {
 
             // 7. Entidad Contratista: Nombre largo / corto de la asociación
             const entidadNombre = asc.nombreLargo || asc.nombreCorto || asc.nombre;
-            await seleccionarSSRSMultiByLabel('Entidad Contratista', entidadNombre) || await seleccionarSSRSByLabel('Entidad Contratista', entidadNombre);
+            await seleccionarSSRSMultiByLabel('Entidad Contratista', entidadNombre)
+              || (asc.nombreCorto && asc.nombreCorto !== entidadNombre ? await seleccionarSSRSMultiByLabel('Entidad Contratista', asc.nombreCorto) : false)
+              || await seleccionarSSRSByLabel('Entidad Contratista', entidadNombre);
             
             // 8. Periodo Toma: Mensual
             await seleccionarSSRSByLabel('Periodo Toma', 'Mensual') || await seleccionarSSRSByLabel('Periodo Toma', 1);
@@ -593,19 +652,16 @@ async function main() {
                     // Servicio *: Multi-select con (Select All)
                     const okServicio = await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl13', '(Select All)') ||
                                        await seleccionarSSRSMultiByLabel('Servicio', '(Select All)');
-                    await reportPage.waitForTimeout(800);
-                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+                    await esperarSSRSAsyncWait(reportFrame, 15000);
 
                     // Centro Zonal de la UDS *
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl15_ddValue', obtenerCentroZonal(asc));
-                    await reportPage.waitForTimeout(800);
-                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+                    await esperarSSRSAsyncWait(reportFrame, 15000);
 
                     // Unidad de servicio*: Multi-select con (Select All)
                     const okUds = await seleccionarSSRSMulti('ctl00_cphCont_rvTransversarReportes_ctl04_ctl19', '(Select All)') ||
                                   await seleccionarSSRSMultiByLabel('Unidad de servicio', '(Select All)');
-                    await reportPage.waitForTimeout(800);
-                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+                    await esperarSSRSAsyncWait(reportFrame, 15000);
 
                     // Mes de Atención *
                     await seleccionarSSRS('ctl00_cphCont_rvTransversarReportes_ctl04_ctl21_ddValue', mesAtencion);
@@ -642,14 +698,44 @@ async function main() {
         }
 
 
-        await reportPage.waitForTimeout(800);
+        await esperarSSRSAsyncWait(reportFrame, 12000);
+        await reportFrame.evaluate(() => {
+            document.querySelectorAll('div[id$="_divDropDown"]').forEach(div => {
+                if (div.style.display !== 'none') {
+                    const baseId = div.id.replace('_divDropDown', '');
+                    const el = document.getElementById(baseId);
+                    if (el && el.control && typeof el.control.HideFloatingFrame === 'function') {
+                        el.control.HideFloatingFrame();
+                    } else {
+                        div.style.display = 'none';
+                    }
+                }
+            });
+        }).catch(() => {});
+
+        await reportPage.waitForTimeout(300);
         console.log('    👉 Generando reporte (clic en View Report)...');
-        
-        const btnViewReport = reportFrame.locator('input[type="submit"][value*="View Report" i], input[type="submit"][value*="Consultar" i], #ctl00_cphCont_rvTransversarReportes_ctl04_ctl00, input[id*="ctl04_ctl00"]').first();
-        if (await btnViewReport.count() > 0) {
-            await btnViewReport.click({ force: true }).catch(() => btnViewReport.evaluate(b => b.click()));
-        } else {
-            await reportFrame.locator('#ctl00_cphCont_rvTransversarReportes_ctl04_ctl00').click().catch(() => {});
+
+        let ssrsValidationError = null;
+        const onValidationDialog = async (dialog) => {
+            ssrsValidationError = dialog.message();
+            console.log(c.rojo(`    ❌ Alerta de validacion SSRS: ${ssrsValidationError}`));
+            await dialog.accept().catch(() => {});
+        };
+        reportPage.on('dialog', onValidationDialog);
+        try {
+            const btnViewReport = reportFrame.locator('input[type="submit"][value*="View Report" i], input[type="submit"][value*="Consultar" i], #ctl00_cphCont_rvTransversarReportes_ctl04_ctl00, input[id*="ctl04_ctl00"]').first();
+            if (await btnViewReport.count() > 0) {
+                await btnViewReport.click({ force: true }).catch(() => btnViewReport.evaluate(b => b.click()));
+            } else {
+                await reportFrame.locator('#ctl00_cphCont_rvTransversarReportes_ctl04_ctl00').click().catch(() => {});
+            }
+            await reportPage.waitForTimeout(400);
+            if (ssrsValidationError) {
+                throw new Error(`Validacion SSRS fallo antes de generar reporte: ${ssrsValidationError}`);
+            }
+        } finally {
+            reportPage.off('dialog', onValidationDialog);
         }
         console.log(c.cyan('    ⏳ Esperando a que el sistema procese el reporte (esto puede tardar unos minutos)...'));
         
@@ -774,6 +860,9 @@ async function main() {
         
         // Alinear y distribuir de inmediato al Portal Web (docs/reportes/<tipo>/<ASOCIACION>/)
         distribuirReporteAPortal(opcionReporte, asc, savePath);
+        if (esAutoPush) {
+            await subirReporteANube(opcionReporte, asc, savePath);
+        }
 
         if (fs.existsSync(savePath)) {
             archivosDescargados.push(savePath);
@@ -801,24 +890,40 @@ async function main() {
 
       console.log(c.verde('  ✨ Base de Datos Master actualizada y alineada con el Portal Web!'));
 
-      // Si es PAQUETE COMPLETO (Opción 8) o se solicitó explícitamente con pantallazos:
-      if (opcionCLI === 8 || process.argv.includes('--con-pantallazos')) {
+      // Si es PAQUETE COMPLETO (Opción 8), Pantallazos por separado (9/10) o se solicitó explícitamente con pantallazos:
+      if (opcionCLI === 8 || opcionCLI === 9 || opcionCLI === 10 || process.argv.includes('--con-pantallazos')) {
+          const capBenef = (opcionCLI === 8 || opcionCLI === 9 || process.argv.includes('--con-pantallazos'));
+          const capRam = (opcionCLI === 8 || opcionCLI === 10 || process.argv.includes('--con-pantallazos'));
+
           console.log(c.negrita(c.cyan('\n======================================================')));
-          console.log(c.negrita(c.cyan('  📸 ACTUALIZANDO PANTALLAZOS OFICIALES (PAQUETE COMPLETO)')));
+          console.log(c.negrita(c.cyan(`  📸 ACTUALIZANDO PANTALLAZOS OFICIALES (${opcionCLI === 9 ? 'SOLO JARDINES' : (opcionCLI === 10 ? 'SOLO RAM' : 'PAQUETE COMPLETO')})`)));
           console.log(c.negrita(c.cyan('======================================================')));
-          console.log(c.verde(`  • Capturando Pantallazos de Beneficiarios Activos de cada UDS`));
-          console.log(c.verde(`  • Capturando Pantallazos de Asistencia RAM de cada UDS`));
+          if (capBenef) console.log(c.verde(`  • Capturando Pantallazos de Beneficiarios Activos de cada UDS`));
+          if (capRam) console.log(c.verde(`  • Capturando Pantallazos de Asistencia RAM de cada UDS`));
           try {
+              if (!mainPage) {
+                  const navData = await obtenerNavegador();
+                  browser = navData.browser;
+                  mainPage = navData.page;
+                  await loginYLlegarARoles(mainPage, {
+                      usuario: USUARIO,
+                      password: PASSWORD,
+                      gmailUser: GMAIL_USER,
+                      gmailAppPassword: GMAIL_APP_PASSWORD
+                  });
+              }
+
               const { capturarPantallazosCompletos } = require('../servicios/capturador-masivo-pantallazos');
               const argMes = process.argv.find(a => a.startsWith('--mes=') || a.startsWith('--mes-atencion='));
               const mesFinal = argMes ? argMes.split('=')[1] : 'Noviembre';
 
+              const ascValidasPant = asociacionesSeleccionadas.filter(a => a.numeroContrato);
               await capturarPantallazosCompletos({
                   page: mainPage,
-                  asociaciones: asociacionesSeleccionadas,
+                  asociaciones: ascValidasPant.length > 0 ? ascValidasPant : asociacionesSeleccionadas,
                   mesAtencion: mesFinal,
-                  capturarBeneficiarios: true,
-                  capturarRAM: true,
+                  capturarBeneficiarios: capBenef,
+                  capturarRAM: capRam,
                   forzar: true
               });
           } catch(errPant) {
