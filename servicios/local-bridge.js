@@ -40,6 +40,7 @@ const c = {
 // ─── Estado: proceso en ejecución ───────────────────────────────────────────
 let procesoActivo = null;
 let comandoActivo = null; // { id, accion, inicio }
+const comandosDespachados = new Map(); // id -> timestamp para evitar doble despacho SSE + polling
 let revisandoComandos = false;
 let ultimaSincronizacion = { radicado: null, timestamp: 0 };
 
@@ -47,10 +48,11 @@ let ultimaSincronizacion = { radicado: null, timestamp: 0 };
 function responderJSON(res, statusCode, body) {
     const json = JSON.stringify(body);
     res.writeHead(statusCode, {
-        'Content-Type':                'application/json',
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Content-Type':                        'application/json',
+        'Access-Control-Allow-Origin':         '*',
+        'Access-Control-Allow-Methods':        'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers':        'Content-Type',
+        'Access-Control-Allow-Private-Network': 'true',
     });
     res.end(json);
 }
@@ -373,10 +375,11 @@ function lanzarConsultaBeneficiario(payload = {}, cmdId = 'auto') {
     const colaDir = path.join(ROOT, 'logs', 'cola_comandos');
     if (!fs.existsSync(colaDir)) fs.mkdirSync(colaDir, { recursive: true });
     const payloadPath = path.join(colaDir, `consulta_${cmdId}.json`);
-    fs.writeFileSync(payloadPath, JSON.stringify(payload, null, 2), 'utf8');
+    const payloadConCmd = { ...payload, comandoId: cmdId };
+    fs.writeFileSync(payloadPath, JSON.stringify(payloadConCmd, null, 2), 'utf8');
 
     const batPath = path.join(ROOT, 'Consultar_Beneficiario.bat');
-    const args = ['/c', 'start', 'CONSULTA BENEFICIARIO - CUENTAME', 'cmd.exe', '/c', batPath, '--payload', payloadPath];
+    const args = ['/c', 'start', 'CONSULTA BENEFICIARIO - CUENTAME', 'cmd.exe', '/c', batPath, '--payload', payloadPath, `--cmdId=${cmdId}`];
 
     const proc = spawn('cmd.exe', args, {
         cwd: ROOT,
@@ -393,8 +396,20 @@ function lanzarConsultaBeneficiario(payload = {}, cmdId = 'auto') {
 // ─── Despachar cualquier orden recibida de la Nube ───────────────────────────
 async function despacharComando(cmd) {
     if (!cmd || !cmd.id) return;
+    const ahora = Date.now();
+    const prevDespacho = comandosDespachados.get(cmd.id);
+    if (prevDespacho && (ahora - prevDespacho) < 120000) {
+        return; // Evitar doble lanzamiento si coincide SSE con sondeo
+    }
+    comandosDespachados.set(cmd.id, ahora);
+    if (comandosDespachados.size > 150) {
+        for (const [k, ts] of comandosDespachados.entries()) {
+            if ((ahora - ts) > 300000) comandosDespachados.delete(k);
+        }
+    }
+
     const accion = cmd.accion || 'EJECUTAR_RAM';
-    comandoActivo = { id: cmd.id, accion, inicio: Date.now() };
+    comandoActivo = { id: cmd.id, accion, inicio: ahora };
 
     try {
         if (accion === 'REGISTRO_PESO_TALLA') {
@@ -638,9 +653,10 @@ const server = http.createServer((req, res) => {
     // CORS preflight
     if (req.method === 'OPTIONS') {
         res.writeHead(204, {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type',
+            'Access-Control-Allow-Origin':         '*',
+            'Access-Control-Allow-Methods':        'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers':        'Content-Type',
+            'Access-Control-Allow-Private-Network': 'true',
         });
         return res.end();
     }
@@ -720,6 +736,43 @@ const server = http.createServer((req, res) => {
         });
     }
 
+    // ── GET / POST /api/consultar-beneficiario ──
+    if (ruta === '/api/consultar-beneficiario') {
+        if (req.method === 'POST') {
+            let body = '';
+            req.on('data', chunk => body += chunk);
+            req.on('end', () => {
+                try {
+                    const payload = JSON.parse(body || '{}');
+                    const cmdId = payload.comandoId || payload.id || ('DIR_CONSULTA_' + Date.now());
+                    comandosDespachados.set(cmdId, Date.now());
+                    const resultado = lanzarConsultaBeneficiario(payload, cmdId);
+                    return responderJSON(res, 200, {
+                        ok: true,
+                        directa: true,
+                        cmdId,
+                        mensaje: '🔍 Consulta de beneficiario iniciada directamente en Agente Local.',
+                        pid: resultado.pid
+                    });
+                } catch(e) {
+                    return responderJSON(res, 400, { ok: false, error: e.message });
+                }
+            });
+            return;
+        } else {
+            const cmdId = query.comandoId || query.id || ('DIR_CONSULTA_' + Date.now());
+            comandosDespachados.set(cmdId, Date.now());
+            const resultado = lanzarConsultaBeneficiario(query, cmdId);
+            return responderJSON(res, 200, {
+                ok: true,
+                directa: true,
+                cmdId,
+                mensaje: '🔍 Consulta de beneficiario iniciada directamente en Agente Local.',
+                pid: resultado.pid
+            });
+        }
+    }
+
     // ── GET /api/capturar-pantallazo ──
     if (ruta === '/api/capturar-pantallazo' && req.method === 'GET') {
         const resultado = lanzarCapturaPantallazo(query);
@@ -792,8 +845,8 @@ server.listen(PUERTO, HOST, () => {
     // 1. Iniciar conexión SSE en TIEMPO REAL con Render (Latencia Cero)
     conectarStreamRender();
 
-    // 2. Consulta periódica como respaldo (cada 12 segundos)
-    setInterval(consultarComandosEnNube, 12000);
+    // 2. Consulta periódica como respaldo (cada 3.5 segundos)
+    setInterval(consultarComandosEnNube, 3500);
     // Y una primera consulta inmediata de respaldo
     consultarComandosEnNube();
 });

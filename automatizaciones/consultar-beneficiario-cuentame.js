@@ -168,6 +168,47 @@ async function main() {
     let tipoDocArg = 'REGISTRO CIVIL';
     let asociacionArg = null;
     let jardinArg = null;
+    let comandoIdGlobal = null;
+    let procesoFinalizadoOk = false;
+
+    const reportarFinComando = async (estado, mensaje) => {
+        if (!comandoIdGlobal) return;
+        const payloadData = JSON.stringify({ id: comandoIdGlobal, estado, mensaje });
+        const enviar = (urlStr) => new Promise((resolve) => {
+            try {
+                const mod = urlStr.startsWith('https') ? https : http;
+                const req = mod.request(urlStr, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Content-Length': Buffer.byteLength(payloadData)
+                    },
+                    timeout: 3500
+                }, (res) => {
+                    res.on('data', () => {});
+                    res.on('end', resolve);
+                });
+                req.on('error', resolve);
+                req.on('timeout', () => { req.destroy(); resolve(); });
+                req.write(payloadData);
+                req.end();
+            } catch(e) {
+                resolve();
+            }
+        });
+        await Promise.all([
+            enviar('http://127.0.0.1:3939/api/marcar-comando'),
+            enviar('https://portal-cuentame.onrender.com/api/admin/agente/marcar-comando')
+        ]).catch(() => {});
+    };
+
+    process.on('SIGINT', async () => {
+        console.log(c.rojo('\n\n  ⚠️ [INTERRUPCIÓN] Has presionado Ctrl+C. Deteniendo consulta...'));
+        if (!procesoFinalizadoOk) {
+            await reportarFinComando('FALLIDO', 'Consulta interrumpida manualmente en consola (Ctrl+C).');
+        }
+        process.exit(130);
+    });
 
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--payload' && args[i + 1]) {
@@ -179,8 +220,15 @@ async function main() {
                     tipoDocArg = pData.tipoDoc || pData.tipo || tipoDocArg;
                     asociacionArg = pData.asociacion || null;
                     jardinArg = pData.jardin || null;
+                    if (pData.comandoId || pData.id) comandoIdGlobal = pData.comandoId || pData.id;
                 } catch(e) {}
             }
+        } else if ((args[i] === '--cmdId' || args[i] === '--comandoId') && args[i + 1]) {
+            comandoIdGlobal = args[++i].replace(/^["'\\]+|["'\\]+$/g, '');
+        } else if (args[i].startsWith('--cmdId=')) {
+            comandoIdGlobal = args[i].substring(8).replace(/^["'\\]+|["'\\]+$/g, '');
+        } else if (args[i].startsWith('--comandoId=')) {
+            comandoIdGlobal = args[i].substring(12).replace(/^["'\\]+|["'\\]+$/g, '');
         } else if (args[i] === '--documento' && args[i + 1]) {
             documentoArg = args[++i].replace(/^["'\\]+|["'\\]+$/g, '');
         } else if (args[i] === '--tipoDoc' && args[i + 1]) {
@@ -194,6 +242,7 @@ async function main() {
 
     if (!documentoArg) {
         console.error(c.rojo('\n❌ Se requiere el número de documento (--documento o vía --payload).\n'));
+        await reportarFinComando('FALLIDO', 'Falta el número de documento para realizar la consulta.');
         process.exit(1);
     }
 
@@ -212,10 +261,13 @@ async function main() {
 
     const ascObj = asociaciones.length > 0 ? asociaciones[0] : null;
 
+    let browser = null;
+    try {
     // Conectar o iniciar navegador
     console.log(c.cyan('🚀 Conectando al navegador...'));
     const nav = await obtenerNavegador();
-    const { browser, page: mainPage } = nav;
+    browser = nav.browser;
+    const mainPage = nav.page;
 
     mainPage.on('dialog', async dialog => {
         console.log(c.magenta(`  💬 Alerta Cuéntame: ${dialog.message()}`));
@@ -319,47 +371,59 @@ async function main() {
 
     let registros = [];
     if (!sinDatos) {
-        const tablas = await contentFrame.locator('table').all();
-        for (let i = 0; i < tablas.length; i++) {
-            const filas = await tablas[i].locator('tr').all();
-            if (filas.length > 1) {
-                const celdasHeader = await filas[0].locator('th, td').allInnerTexts().catch(() => []);
-                if (celdasHeader.length >= 15) {
-                    for (let j = 1; j < filas.length; j++) {
-                        const celdas = await filas[j].locator('td').allInnerTexts().catch(() => []);
-                        if (celdas.length >= 15) {
-                            const info = celdas.map(t => t.trim().replace(/\s+/g, ' '));
-                            const docFila = (info[11] || '').replace(/\D/g, '');
-                            // Validar que la fila contenga un número de documento válido
-                            if (docFila && docFila.length >= 5) {
-                                registros.push({
-                                    regional: info[1] || '',
-                                    entidad: info[2] || '',
-                                    vigencia: info[3] || '',
-                                    contrato: info[4] || '',
-                                    codigoUds: info[5] || '',
-                                    nombreUds: info[6] || '',
-                                    servicioUds: info[7] || '',
-                                    direccionUds: info[8] || '',
-                                    tipoBeneficiario: info[9] || '',
-                                    tipoDoc: info[10] || '',
-                                    numDoc: info[11] || '',
-                                    primerNombre: info[12] || '',
-                                    segundoNombre: info[13] || '',
-                                    primerApellido: info[14] || '',
-                                    segundoApellido: info[15] || '',
-                                    nombreCompleto: `${info[12] || ''} ${info[13] || ''} ${info[14] || ''} ${info[15] || ''}`.replace(/\s+/g, ' ').trim(),
-                                    fechaAtencion: info[16] || '',
-                                    fechaDesvinculacion: info[17] || '',
-                                    estado: info[18] || ''
-                                });
-                            }
-                        }
+        registros = await contentFrame.evaluate((docFallback) => {
+            const out = [];
+            const tablas = Array.from(document.querySelectorAll('table'));
+            for (const tabla of tablas) {
+                const filas = Array.from(tabla.rows || []);
+                if (filas.length < 2) continue;
+
+                // Verificar que la primera fila sea encabezado directo de la grilla de resultados (sin subtablas anidadas)
+                const headerCells = Array.from(filas[0].cells || []);
+                if (headerCells.length < 15) continue;
+                const headerText = headerCells.map(c => (c.innerText || '').trim().toUpperCase()).join(' | ');
+                if (!headerText.includes('REGIONAL') || !headerText.includes('ESTADO')) continue;
+
+                for (let j = 1; j < filas.length; j++) {
+                    const row = filas[j];
+                    if (row.querySelector('table')) continue; // Evitar filas contenedoras con tablas anidadas
+                    const celdas = Array.from(row.cells || []);
+                    if (celdas.length < 15) continue;
+
+                    const info = celdas.map(td => (td.innerText || '').trim().replace(/\s+/g, ' '));
+                    const rawDoc = (info[11] || '').trim();
+                    const docFila = rawDoc.replace(/\D/g, '');
+                    const estadoVal = (info[18] || '').trim();
+
+                    if (docFila && docFila.length >= 5 && docFila.length <= 20 && rawDoc.length <= 25 && estadoVal && !/^\d+$/.test(estadoVal)) {
+                        out.push({
+                            regional: info[1] || '',
+                            entidad: info[2] || '',
+                            vigencia: info[3] || '',
+                            contrato: info[4] || '',
+                            codigoUds: info[5] || '',
+                            nombreUds: info[6] || '',
+                            servicioUds: info[7] || '',
+                            direccionUds: info[8] || '',
+                            tipoBeneficiario: info[9] || '',
+                            tipoDoc: info[10] || '',
+                            numDoc: rawDoc || docFallback,
+                            documento: rawDoc || docFallback,
+                            primerNombre: info[12] || '',
+                            segundoNombre: info[13] || '',
+                            primerApellido: info[14] || '',
+                            segundoApellido: info[15] || '',
+                            nombreCompleto: `${info[12] || ''} ${info[13] || ''} ${info[14] || ''} ${info[15] || ''}`.replace(/\s+/g, ' ').trim(),
+                            fechaAtencion: info[16] || '',
+                            fechaDesvinculacion: info[17] || '',
+                            estado: estadoVal
+                        });
                     }
-                    if (registros.length > 0) break;
                 }
+                if (out.length > 0) break;
             }
-        }
+            return out;
+        }, docClean).catch(() => []);
     }
 
     const encontrado = registros.length > 0;
@@ -465,11 +529,21 @@ async function main() {
     const base64Data = buffer.toString('base64');
     await sincronizarResultadoConServidores({
         ...resultadoPayload,
+        comandoId: comandoIdGlobal,
         imagenBase64: base64Data
     });
 
+    procesoFinalizadoOk = true;
+    await reportarFinComando('COMPLETADO', `Consulta de beneficiario ${docClean} finalizada con éxito.`);
     console.log(c.negrita(c.verde(`\n  ✅ Proceso de Consulta de Beneficiario finalizado con éxito.\n`)));
+    if (browser) await browser.close().catch(() => {});
     process.exit(0);
+    } catch (err) {
+        console.error(c.rojo(`\n❌ Error en consulta de beneficiario: ${err.message}`));
+        await reportarFinComando('FALLIDO', `Error en consulta en Cuéntame: ${err.message}`);
+        if (browser) await browser.close().catch(() => {});
+        process.exit(1);
+    }
 }
 
 if (require.main === module) {
