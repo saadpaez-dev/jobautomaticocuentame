@@ -265,7 +265,8 @@ async function main() {
             const jardinesLocal = obtenerJardinesDeAsociacion(ascElegida.nombreCorto);
             const codItem = String(item.codigoUds || item.codigo || '').trim();
             const nomItem = removeAccentsStr(item.jardin || item.nombreUds || '');
-            let jardinElegido = jardinesLocal.find(j => (codItem && String(j.codigoUds).trim() === codItem) || removeAccentsStr(j.nombreUds).includes(nomItem) || nomItem.includes(removeAccentsStr(j.nombreUds)));
+            let jardinElegido = jardinesLocal.find(j => (codItem && String(j.codigoUds).trim() === codItem) || (nomItem && removeAccentsStr(j.nombreUds) === nomItem))
+                || jardinesLocal.find(j => nomItem && (removeAccentsStr(j.nombreUds).includes(nomItem) || nomItem.includes(removeAccentsStr(j.nombreUds))));
             if (!jardinElegido) {
                 jardinElegido = {
                     nombreUds: item.jardin || item.nombreUds || 'UDS',

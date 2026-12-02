@@ -249,7 +249,9 @@ function lanzarDesvinculacion(payload = {}, cmdId = 'auto') {
     const payloadConCmd = { ...payload, comandoId: cmdId };
     fs.writeFileSync(payloadPath, JSON.stringify(payloadConCmd, null, 2), 'utf8');
 
-    const desc = payload.nino ? `${payload.nino} (${payload.documento || ''})` : (payload.jardin || 'Beneficiario');
+    const desc = Array.isArray(payload.desvinculaciones)
+        ? `Lote de ${payload.desvinculaciones.length} niños (${payload.jardin || 'UDS'})`
+        : (payload.nino ? `${payload.nino} (${payload.documento || ''})` : (payload.jardin || 'Beneficiario'));
     log('info', `❌ Lanzando robot de Desvinculación de Beneficiarios (${desc})...`);
 
     const batPath = path.join(ROOT, 'Desvincular_Beneficiario.bat');
@@ -448,7 +450,9 @@ async function despacharComando(cmd) {
             lanzarGeneracionCuentasCobro(cmd.payload || {}, cmd.id);
             await marcarComandoEnNube(cmd.id, 'EJECUTANDO', 'Terminal de Cuentas de Cobro abierta en PC.');
         } else if (accion === 'EJECUTAR_DESVINCULACION' || accion === 'DESVINCULAR_BENEFICIARIO') {
-            log('ok', `❌ [LATENCIA 0] ¡Orden de DESVINCULACIÓN recibida! Niño: ${cmd.payload?.nino || ''} (${cmd.payload?.documento || ''})`);
+            const cant = Array.isArray(cmd.payload?.desvinculaciones) ? cmd.payload.desvinculaciones.length : 1;
+            const label = cant > 1 ? `Lote de ${cant} niños (${cmd.payload?.jardin || ''})` : `${cmd.payload?.nino || ''} (${cmd.payload?.documento || ''})`;
+            log('ok', `❌ [LATENCIA 0] ¡Orden de DESVINCULACIÓN recibida! ${label}`);
             await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando robot de desvinculación en PC...');
             lanzarDesvinculacion(cmd.payload || {}, cmd.id);
             await marcarComandoEnNube(cmd.id, 'EJECUTANDO', 'Terminal de desvinculación abierta en PC.');
