@@ -421,8 +421,15 @@ if (require.main === module) {
 
         const argAsoc = process.argv.find(a => a.startsWith('--asociacion='));
         if (argAsoc) {
-            const asocVal = argAsoc.split('=')[1].toUpperCase();
-            asociaciones = asociaciones.filter(a => (a.nombreCorto || '').toUpperCase().includes(asocVal));
+            const asocVal = argAsoc.split('=')[1].toUpperCase().trim();
+            if (asocVal && asocVal !== 'TODAS') {
+                const exact = asociaciones.filter(a => (a.nombreCorto || '').toUpperCase().trim() === asocVal);
+                asociaciones = exact.length > 0 ? exact : asociaciones.filter(a => {
+                    const nom = (a.nombreCorto || '').toUpperCase().trim();
+                    if ((nom.includes('BRISAS') && !asocVal.includes('BRISAS')) || (!nom.includes('BRISAS') && asocVal.includes('BRISAS'))) return false;
+                    return nom.includes(asocVal);
+                });
+            }
         }
 
         const argMes = process.argv.find(a => a.startsWith('--mes='));

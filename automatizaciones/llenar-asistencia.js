@@ -1769,7 +1769,15 @@ async function ejecutarFase3(asociaciones, mesAtencion) {
     }
 
     for (const [asocNom, items] of entriesAsoc) {
-        const ascObj = asociaciones.find(a => removeAccentsStr(a.nombreCorto).includes(removeAccentsStr(asocNom)) || removeAccentsStr(asocNom).includes(removeAccentsStr(a.nombreCorto))) || {
+        const nomNorm = removeAccentsStr(asocNom);
+        const ascObj = asociaciones.find(a => removeAccentsStr(a.nombreCorto) === nomNorm)
+            || asociaciones.find(a => {
+                const aNorm = removeAccentsStr(a.nombreCorto);
+                if ((aNorm.includes('BRISAS') && !nomNorm.includes('BRISAS')) || (!aNorm.includes('BRISAS') && nomNorm.includes('BRISAS'))) {
+                    return false;
+                }
+                return aNorm.includes(nomNorm) || nomNorm.includes(aNorm);
+            }) || {
             nombreCorto: asocNom,
             numeroContrato: items[0].data.numeroContrato || null
         };

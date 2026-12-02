@@ -968,15 +968,49 @@ async function main() {
       }
 
       if (!ascSeleccionada && payloadModoAuto) {
-          if (payloadModoAuto.asociacion && payloadModoAuto.asociacion !== 'TODAS') {
-              const targetAsoc = removeAccents(payloadModoAuto.asociacion);
-              ascSeleccionada = asociaciones.find(a => removeAccents(a.nombreCorto).includes(targetAsoc) || targetAsoc.includes(removeAccents(a.nombreCorto))) || null;
+          const coincidenAsoc = (aNombre, bNombre) => {
+              const aN = removeAccents(aNombre);
+              const bN = removeAccents(bNombre);
+              if (!aN || !bN) return false;
+              if (aN === bN) return true;
+              if ((aN.includes('BRISAS') && !bN.includes('BRISAS')) || (!aN.includes('BRISAS') && bN.includes('BRISAS'))) {
+                  return false;
+              }
+              return aN.includes(bN) || bN.includes(aN);
+          };
+
+          const targetAsoc = payloadModoAuto.asociacion && payloadModoAuto.asociacion !== 'TODAS'
+              ? removeAccents(payloadModoAuto.asociacion)
+              : '';
+          const targetJ = removeAccents(payloadModoAuto.nombreUds || '');
+          const codJ = String(payloadModoAuto.codigoUds || '').trim();
+
+          if (targetAsoc) {
+              ascSeleccionada = asociaciones.find(a => removeAccents(a.nombreCorto) === targetAsoc)
+                  || asociaciones.find(a => coincidenAsoc(a.nombreCorto, targetAsoc))
+                  || null;
           }
-          if (!ascSeleccionada && (payloadModoAuto.nombreUds || payloadModoAuto.codigoUds)) {
-              const targetJ = removeAccents(payloadModoAuto.nombreUds || '');
-              const codJ = String(payloadModoAuto.codigoUds || '');
+
+          if (ascSeleccionada && (codJ || targetJ)) {
+              const jEnAsoc = (ascSeleccionada.jardines || []).find(j =>
+                  (codJ && String(j.codigo || '').trim() === codJ) ||
+                  (targetJ && removeAccents(j.nombre) === targetJ)
+              ) || (ascSeleccionada.jardines || []).find(j =>
+                  targetJ && (removeAccents(j.nombre).includes(targetJ) || targetJ.includes(removeAccents(j.nombre)))
+              );
+              if (jEnAsoc) {
+                  jardinSeleccionado = jEnAsoc;
+              }
+          }
+
+          if ((!ascSeleccionada || !jardinSeleccionado) && (codJ || targetJ)) {
               for (const asc of asociaciones) {
-                  const jEncontrado = (asc.jardines || []).find(j => (codJ && String(j.codigo) === codJ) || removeAccents(j.nombre).includes(targetJ) || targetJ.includes(removeAccents(j.nombre)));
+                  const jEncontrado = (asc.jardines || []).find(j =>
+                      (codJ && String(j.codigo || '').trim() === codJ) ||
+                      (targetJ && removeAccents(j.nombre) === targetJ)
+                  ) || (asc.jardines || []).find(j =>
+                      targetJ && (removeAccents(j.nombre).includes(targetJ) || targetJ.includes(removeAccents(j.nombre)))
+                  );
                   if (jEncontrado) {
                       ascSeleccionada = asc;
                       jardinSeleccionado = jEncontrado;
@@ -1025,8 +1059,13 @@ async function main() {
 
           if (payloadModoAuto && (payloadModoAuto.nombreUds || payloadModoAuto.codigoUds)) {
               const targetJ = removeAccents(payloadModoAuto.nombreUds || '');
-              const codJ = String(payloadModoAuto.codigoUds || '');
-              jardinSeleccionado = jardines.find(j => (codJ && String(j.codigo) === codJ) || removeAccents(j.nombre).includes(targetJ) || targetJ.includes(removeAccents(j.nombre))) || null;
+              const codJ = String(payloadModoAuto.codigoUds || '').trim();
+              jardinSeleccionado = jardines.find(j =>
+                  (codJ && String(j.codigo || '').trim() === codJ) ||
+                  (targetJ && removeAccents(j.nombre) === targetJ)
+              ) || jardines.find(j =>
+                  targetJ && (removeAccents(j.nombre).includes(targetJ) || targetJ.includes(removeAccents(j.nombre)))
+              ) || null;
               if (jardinSeleccionado) {
                   console.log(c.verde('  [ROBOT] Jardín (UDS) detectado automáticamente: ' + jardinSeleccionado.nombre));
               }

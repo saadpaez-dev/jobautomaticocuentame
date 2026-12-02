@@ -590,7 +590,13 @@ async function main() {
       } else if (payloadModoAuto.jardin && payloadModoAuto.asociacion) {
         const asocClean = removeAccentsStr(payloadModoAuto.asociacion);
         const jarClean = removeAccentsStr(payloadModoAuto.jardin);
-        const match = jardines.find(x => removeAccentsStr(x.asociacion).includes(asocClean) && removeAccentsStr(x.nombre).includes(jarClean));
+        const esMismaAsoc = (aStr) => {
+          const aN = removeAccentsStr(aStr);
+          if (aN === asocClean) return true;
+          if ((aN.includes('BRISAS') && !asocClean.includes('BRISAS')) || (!aN.includes('BRISAS') && asocClean.includes('BRISAS'))) return false;
+          return aN.includes(asocClean) || asocClean.includes(aN);
+        };
+        const match = jardines.find(x => esMismaAsoc(x.asociacion) && removeAccentsStr(x.nombre).includes(jarClean));
         jardinesAProcesar = match ? [match] : [{
           nombre: payloadModoAuto.jardin,
           codigo: payloadModoAuto.codigoUds || '',
@@ -598,7 +604,12 @@ async function main() {
         }];
       } else if (payloadModoAuto.asociacion) {
         const asocClean = removeAccentsStr(payloadModoAuto.asociacion);
-        jardinesAProcesar = jardines.filter(x => removeAccentsStr(x.asociacion).includes(asocClean));
+        jardinesAProcesar = jardines.filter(x => {
+          const aN = removeAccentsStr(x.asociacion);
+          if (aN === asocClean) return true;
+          if ((aN.includes('BRISAS') && !asocClean.includes('BRISAS')) || (!aN.includes('BRISAS') && asocClean.includes('BRISAS'))) return false;
+          return aN.includes(asocClean) || asocClean.includes(aN);
+        });
       }
 
       // 2. Asignar tema
