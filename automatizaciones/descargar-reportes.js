@@ -1005,12 +1005,22 @@ async function main() {
 
   console.log(c.verde('\n  ✅ Descargas de reportes completadas con exito.'));
 
-  // Abrir automaticamente el Explorador de Windows ubicando el reporte descargado
+  // Abrir automaticamente el Explorador de Windows en la carpeta contenedora del lote descargado
   if (archivosDescargados.length > 0) {
       try {
-          const ultimo = archivosDescargados[archivosDescargados.length - 1];
-          const fileToSelect = path.resolve(ultimo).replace(/\//g, '\\');
-          require('child_process').exec(`explorer.exe /select,"${fileToSelect}"`);
+          if (archivosDescargados.length === 1) {
+              const ultimo = archivosDescargados[0];
+              const fileToSelect = path.resolve(ultimo).replace(/\//g, '\\');
+              console.log(c.cyan(`  📂 Abriendo ubicacion del archivo: ${path.dirname(fileToSelect)}`));
+              require('child_process').exec(`explorer.exe /select,"${fileToSelect}"`);
+          } else {
+              // Si se descargo un lote (varias asociaciones), abrir la carpeta contenedora comun (ej: reportes/formacion)
+              const dirs = archivosDescargados.map(f => path.dirname(path.resolve(f)));
+              const parents = [...new Set(dirs.map(d => path.dirname(d)))];
+              const carpetaContenedora = (parents.length === 1 ? parents[0] : path.dirname(dirs[0])).replace(/\//g, '\\');
+              console.log(c.cyan(`  📂 Abriendo carpeta contenedora del lote: ${carpetaContenedora}`));
+              require('child_process').exec(`explorer.exe "${carpetaContenedora}"`);
+          }
       } catch (e) {}
   }
 
