@@ -74,6 +74,122 @@ function guardarLog(resultado) {
   return archivo;
 }
 
+function detectarNombreAsociacionTexto(texto) {
+  const clean = removeAccentsStr(texto);
+  if (!clean) return 'DESCONOCIDA';
+  if (clean.includes('BRISAS') && clean.includes('BUENAVISTA')) return 'BRISAS DE BUENAVISTA';
+  if (clean.includes('BUENAVISTA')) return 'BUENAVISTA';
+  if (clean.includes('BARRIOS UNIDOS')) return 'BARRIOS UNIDOS';
+  if (clean.includes('CANAIMA')) return 'CANAIMA';
+  if (clean.includes('PROGRESO INFANTIL') || clean.includes('PROGRESO')) return 'PROGRESO INFANTIL';
+  if (clean.includes('VERBENAL')) return 'VERBENAL Y REFUGIO';
+  if (clean.includes('DELICIAS')) return 'DELICIAS DEL CARMEN';
+  return 'DESCONOCIDA';
+}
+
+async function diagnosticarContexto(page, frame, jardin, accionActual) {
+  if (!page || page.isClosed()) {
+    throw new Error(`[SIN CONEXION] Navegador cerrado durante: ${accionActual}`);
+  }
+
+  let estadoTop = await page.evaluate(() => {
+    const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const url = window.location.href || '';
+    const bodyText = document.body ? document.body.innerText.substring(0, 2500) : '';
+    const cab = document.querySelector('#CabeceraPrincipal, div.ui-layout-north, table#CabeceraPrincipal');
+    const cabText = cab ? cab.innerText : bodyText.substring(0, 600);
+    return { online, url, bodyText, cabText };
+  }).catch(() => null);
+
+  if (!estadoTop) {
+    throw new Error(`[SIN CONEXION] No responde la pestaña durante: ${accionActual}`);
+  }
+
+  const bodyNorm = removeAccentsStr(estadoTop.bodyText);
+  const sinRed = !estadoTop.online ||
+    estadoTop.url.startsWith('chrome-error://') ||
+    bodyNorm.includes('ERR_INTERNET_DISCONNECTED') ||
+    bodyNorm.includes('ERR_NAME_NOT_RESOLVED') ||
+    bodyNorm.includes('ERR_CONNECTION_TIMED_OUT') ||
+    bodyNorm.includes('NO HAY CONEXION') ||
+    bodyNorm.includes('NO SE PUEDE ACCEDER A ESTE SITIO') ||
+    bodyNorm.includes('SERVER ERROR IN') ||
+    bodyNorm.includes('RUNTIME ERROR') ||
+    bodyNorm.includes('502 BAD GATEWAY') ||
+    bodyNorm.includes('503 SERVICE UNAVAILABLE');
+
+  if (sinRed) {
+    console.log(c.rojo(`\n    ❌ [SIN CONEXIÓN] Problema de red o caída de Cuéntame detectada durante "${accionActual}". Reintentando en 3s...`));
+    await page.waitForTimeout(3000);
+    const recheck = await page.evaluate(() => ({
+      online: navigator.onLine,
+      url: window.location.href || ''
+    })).catch(() => ({ online: false, url: 'chrome-error://' }));
+    if (!recheck.online || recheck.url.startsWith('chrome-error://')) {
+      throw new Error(`[SIN CONEXION] Sin internet o servidor Cuéntame caído en "${accionActual}"`);
+    }
+  }
+
+  const sesionCaida = await verificarConexionOCaida(page);
+  let pagina = 'OTRA_PAGINA';
+
+  if (sesionCaida || bodyNorm.includes('INICIAR SESION') && !bodyNorm.includes('SELECCIONE LA ENTIDAD')) {
+    pagina = 'LOGIN_O_2FA';
+  } else if (estadoTop.url.includes('Roles.aspx') || bodyNorm.includes('SELECCIONE LA ENTIDAD')) {
+    pagina = 'ROLES_ENTIDAD';
+  } else if (estadoTop.url.includes('MasterPrincipal')) {
+    const infoIframe = frame
+      ? await frame.locator('body').evaluate(() => {
+          const tieneForm = Boolean(document.querySelector('input[id*="FechaFormacion"], input[name*="FechaFormacion"], select[id*="Tema"]'));
+          const tieneBtnNuevo = Boolean(document.querySelector('#btnNuevo, input[type="image"][src*="nuevo"], input[type="image"][title*="Nuevo"], a#btnNuevo'));
+          return { tieneForm, tieneBtnNuevo };
+        }).catch(() => ({ tieneForm: false, tieneBtnNuevo: false }))
+      : { tieneForm: false, tieneBtnNuevo: false };
+
+    if (infoIframe.tieneForm) pagina = 'FORMULARIO_FORMACION';
+    else if (infoIframe.tieneBtnNuevo) pagina = 'LISTADO_FORMACION';
+    else pagina = 'MASTER_MENU';
+  }
+
+  const asociacionActiva = detectarNombreAsociacionTexto(estadoTop.cabText);
+
+  console.log(c.gris(`    🧭 [Conexión: OK | Página: ${pagina} | Asoc. sesión: ${asociacionActiva} | Objetivo: ${jardin?.asociacion || 'N/A'} | Acción: ${accionActual}]`));
+
+  return { conectado: true, sesionCaida, pagina, asociacionActiva, accionActual };
+}
+
+async function verificarNinosCargados(frame, timeoutMs = 2500) {
+  return await frame.locator('body').evaluate(async (bodyEl, maxMs) => {
+    const inicio = Date.now();
+    const leerEstado = () => {
+      const checks = Array.from(document.querySelectorAll('input[type="checkbox"]'));
+      const filasTabla = Array.from(document.querySelectorAll('table[id*="Beneficiario"] tr, table[id*="gvBeneficiarios"] tr, tr:has(input[type="checkbox"])'));
+      const filasValidas = filasTabla.filter(tr => {
+        const txt = (tr.innerText || '').toLowerCase();
+        const tieneChk = Boolean(tr.querySelector('input[type="checkbox"]'));
+        return tieneChk && txt.trim().length > 5 && !txt.includes('tipo documento');
+      });
+      const textoBody = (document.body ? document.body.innerText : '').toLowerCase();
+      const mensajeVacio = textoBody.includes('no existen registros') ||
+                           textoBody.includes('no hay beneficiarios') ||
+                           textoBody.includes('sin beneficiarios') ||
+                           textoBody.includes('no se encontraron registros');
+      return {
+        totalCheckboxes: checks.length,
+        filasValidas: filasValidas.length,
+        mensajeVacio
+      };
+    };
+
+    let est = leerEstado();
+    while (est.totalCheckboxes === 0 && !est.mensajeVacio && (Date.now() - inicio < maxMs)) {
+      await new Promise(r => setTimeout(r, 150));
+      est = leerEstado();
+    }
+    return est;
+  }, timeoutMs).catch(() => ({ totalCheckboxes: 0, filasValidas: 0, mensajeVacio: false }));
+}
+
 // ─────────────────────────────────────────────────────────────
 // Configuracion inicial de Observaciones
 // ─────────────────────────────────────────────────────────────
@@ -178,14 +294,40 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
   const { hoy, observaciones } = config;
   const { tema, procesarTodosNinos } = opcionesProcesamiento;
 
-  await verificarConexionOCaida(page);
+  let frame = page.frameLocator('iframe').last();
+  let ctx = await diagnosticarContexto(page, frame, jardin, 'Inicio de registro');
+
+  if (ctx.pagina === 'LOGIN_O_2FA' || ctx.pagina === 'ROLES_ENTIDAD') {
+    console.log(c.amarillo('  🔄 Sesión cerrada o en selección de entidad. Recuperando acceso...'));
+    await loginYLlegarARoles(page, {
+      usuario: process.env.CUENTAME_USUARIO,
+      password: process.env.CUENTAME_PASSWORD,
+      gmailUser: process.env.GMAIL_USER,
+      gmailAppPassword: process.env.GMAIL_APP_PASSWORD
+    });
+    const opciones = await page.locator('select option').all();
+    const validas = [];
+    for (const op of opciones) {
+      const val = await op.getAttribute('value');
+      if (val && val !== '') validas.push(val);
+    }
+    if (validas.length > 0) {
+      await page.locator('select').selectOption(validas[0]);
+      await Promise.all([
+        page.waitForLoadState('domcontentloaded'),
+        page.locator('input[value="Continuar"], button:has-text("Continuar")').first().click()
+      ]);
+    }
+    frame = page.frameLocator('iframe').last();
+    ctx = await diagnosticarContexto(page, frame, jardin, 'Sesión recuperada');
+  }
 
   // Ir al MasterPrincipal si no lo estamos
   if (!page.url().includes('MasterPrincipal')) {
       await page.goto(URL_FORMACION, { waitUntil: 'domcontentloaded' });
   }
 
-  let frame = page.frameLocator('iframe').last();
+  frame = page.frameLocator('iframe').last();
   const btnNuevoSelector = '#btnNuevo, input[type="image"][src*="nuevo"], input[type="image"][title*="Nuevo"], a#btnNuevo';
   let btnNuevo = frame.locator(btnNuevoSelector).first();
   const yaEnListadoFormacion = await btnNuevo.isVisible({ timeout: 350 }).catch(() => false);
@@ -347,16 +489,29 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
   await campoObs.fill(observaciones);
   console.log(c.verde(`    ✅ [Observaciones]: Diligenciadas`));
 
+  // 5. Verificar si el jardín cargó niños antes de intentar marcar checkboxes
+  await diagnosticarContexto(page, frame, jardin, 'Verificando niños cargados en el jardín');
+  const estadoNinos = await verificarNinosCargados(frame, 2500);
+  if (estadoNinos.totalCheckboxes === 0 || (estadoNinos.filasValidas === 0 && estadoNinos.mensajeVacio)) {
+    console.log(c.amarillo(`    ⚠️ [SIN NIÑOS] El jardín "${jardin.nombre}" no cargó beneficiarios en Cuéntame (0 registros). Omitiendo guardado.`));
+    const btnVolverLista = frame.locator('#btnCancelar, input[type="image"][title*="Regresar"], input[type="image"][title*="Volver"], a#btnRegresar').first();
+    if (await btnVolverLista.count() > 0 && await btnVolverLista.isVisible().catch(() => false)) {
+      await btnVolverLista.click().catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    return { exitoso: true, cantidadBenef: 0, sinNinos: true };
+  }
+
   let cantidadBenef = 0;
 
   if (procesarTodosNinos) {
     const checkboxTodos = frame.locator('input[type="checkbox"]').first();
-    await checkboxTodos.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
-    const estaChecked = await checkboxTodos.isChecked().catch(() => false);
+    await checkboxTodos.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+    const estaChecked = await checkboxTodos.isChecked({ timeout: 2000 }).catch(() => false);
     if (!estaChecked) {
-      await checkboxTodos.check({ force: true }).catch(() => checkboxTodos.click({ force: true }));
+      await checkboxTodos.check({ force: true, timeout: 5000 }).catch(() => checkboxTodos.click({ force: true, timeout: 5000 }).catch(() => {}));
     }
-    cantidadBenef = 'TODOS';
+    cantidadBenef = estadoNinos.filasValidas > 0 ? String(estadoNinos.filasValidas) : 'TODOS';
   } else {
     console.log(c.cyan('\n    Leyendo lista de beneficiarios en la tabla...'));
     const filasNinos = await frame.locator('tr:has(input[type="checkbox"])').all();
@@ -824,9 +979,13 @@ async function main() {
         process.stdout.write(`${c.gris(progreso)} ${c.negrita(jardin.nombre)} ${c.gris(`(${jardin.asociacion})`)} -> `);
 
         try {
-            const { exitoso, cantidadBenef } = await registrarFormacion(page, jardin, config, opcionesProcesamiento);
+            const { exitoso, cantidadBenef, sinNinos } = await registrarFormacion(page, jardin, config, opcionesProcesamiento);
 
-            if (exitoso) {
+            if (sinNinos) {
+                console.log(c.amarillo(`⏭️ Omitido (el jardín no tiene niños cargados en Cuéntame).`));
+                exitososActual.push({ ...jardin, beneficiarios: 0, omitidoSinNinos: true });
+                exitososTotales.push({ ...jardin, beneficiarios: 0, omitidoSinNinos: true });
+            } else if (exitoso) {
                 console.log(c.verde(`✅ ${cantidadBenef} beneficiarios registrados (${c.cyan(opcionesProcesamiento.tema.substring(0, 30))}...)`));
                 exitososActual.push({ ...jardin, beneficiarios: cantidadBenef });
                 exitososTotales.push({ ...jardin, beneficiarios: cantidadBenef });
