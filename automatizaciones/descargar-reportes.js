@@ -34,6 +34,7 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
   if (opcionReporte === 2) tipoCarpeta = 'nutricion';
   if (opcionReporte === 3) tipoCarpeta = 'ram';
   if (opcionReporte === 4) tipoCarpeta = 'unidades';
+  if (opcionReporte === 11) tipoCarpeta = 'formacion';
 
   const asocFolder = (asc.nombreCorto || '').replace(/[^a-z0-9]/gi, '_').replace(/_+/g, '_').toUpperCase().trim();
   if (!asocFolder) return;
@@ -69,7 +70,7 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
 
 async function subirReporteANube(opcionReporte, asc, savePath) {
   if (!savePath || !fs.existsSync(savePath)) return;
-  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : null));
+  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : (opcionReporte === 11 ? 'formacion' : null)));
   if (!tipo) return;
   try {
     const http = require('http');
@@ -175,6 +176,9 @@ async function main() {
       } else if (opc === 9 || opc === 10) {
           esActualizarMaster = true;
           reportesAProcesar = [];
+      } else if (opc === 11) {
+          esActualizarMaster = true;
+          reportesAProcesar = [11];
       } else {
           reportesAProcesar = [opc];
       }
@@ -203,6 +207,7 @@ async function main() {
       console.log(c.amarillo(`  2. Seguimiento nutricional de niños y niñas (Por asociación o todas)`));
       console.log(c.amarillo(`  3. Informe de registro asistencia mensual RAM (Por asociación o todas)`));
       console.log(c.amarillo(`  4. Unidades de servicio`));
+      console.log(c.amarillo(`  11. Formación a padres y/o cuidadores (Por asociación o todas)`));
       console.log(c.gris(`  ──────────────────────────────────────────────────────────────────`));
       console.log(c.verde(`  🔥 ACTUALIZACIONES MASIVAS PARA EL PORTAL WEB:`));
       console.log(c.cyan(`  5. 🔄 Actualizar Beneficiarios Activos (Todas las asociaciones)`));
@@ -212,8 +217,9 @@ async function main() {
       console.log(c.rojo(`  0. Volver al panel principal (AutoTrabajo / Start)`));
       
       let opcionReporte = -1;
-      while (opcionReporte < 0 || opcionReporte > 8) {
-        const respuesta = readline.question(c.negrita('\n  > Ingresa el numero del reporte (0 a 8): '));
+      const opcionesValidas = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11];
+      while (!opcionesValidas.includes(opcionReporte)) {
+        const respuesta = readline.question(c.negrita('\n  > Ingresa el numero del reporte (0-8 o 11): '));
         opcionReporte = parseInt(respuesta, 10);
         if (isNaN(opcionReporte)) opcionReporte = -1;
       }
@@ -335,16 +341,16 @@ async function main() {
         }
 
         console.log(c.verde(`  ✅ Toma seleccionada: ${seleccionToma}`));
-      } else if (opcionReporte === 3 && !esAutoComparar) {
+      } else if ((opcionReporte === 3 || opcionReporte === 11) && !esAutoComparar) {
         const argMesAtencion = process.argv.find(a => a.startsWith('--mes=') || a.startsWith('--mes-atencion='));
         const mesAtencionAuto = argMesAtencion ? argMesAtencion.split('=')[1] : null;
         if (mesAtencionAuto) {
             mesAtencion = mesAtencionAuto;
-            console.log(c.verde(`  ✅ Mes de atención seleccionado: ${mesAtencion}`));
+            console.log(c.verde(`  ✅ Mes seleccionado: ${mesAtencion}`));
         } else if (esActualizarMaster || opcionCLI !== null) {
             const mesesAuto = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
             mesAtencion = mesesAuto[(new Date()).getMonth()];
-            console.log(c.verde(`  ✅ Mes de atención automático (Actual): ${mesAtencion}`));
+            console.log(c.verde(`  ✅ Mes automático (Actual): ${mesAtencion}`));
         } else {
         console.log(c.cyan('\n  📋 Selecciona el Mes de Atencion:'));
         const meses = [
@@ -599,9 +605,17 @@ async function main() {
             
             // 10. TODAS LAS TOMAS: NO
             await seleccionarSSRSByLabel('TODAS LAS TOMAS', 'NO') || await seleccionarSSRSByLabel('TODAS LAS TOMAS', 'No');
-        } else if (opcionReporte === 3 || opcionReporte === 4) {
-            const reportName = opcionReporte === 3 ? "Informe de registro asistencia mensual" : "Unidades de servicio";
+        } else if (opcionReporte === 3 || opcionReporte === 4 || opcionReporte === 11) {
+            const reportName = opcionReporte === 3
+                ? "Informe de registro asistencia mensual"
+                : (opcionReporte === 11 ? "Formación a padres y/o cuidadores" : "Unidades de servicio");
             console.log(`  🚀 Navegando a ${reportName}...\n`);
+
+            if (opcionReporte === 11) {
+                const { expandirMenu } = require('../servicios/autenticacion');
+                await expandirMenu(reportPage, ['REPORTES', 'Reportes', 'Beneficiarios']).catch(() => {});
+                await reportPage.waitForTimeout(400);
+            }
             
             // Si es la opcion 4 (Unidades de servicio), tomamos el ULTIMO que coincida
             // para evitar darle clic al que esta bajo "Calidad de datos"
@@ -616,6 +630,10 @@ async function main() {
                         ? contentFrame.locator(`a:text-is("${reportName}"), span:text-is("${reportName}")`).last()
                         : contentFrame.locator(`a:text-is("${reportName}"), span:text-is("${reportName}")`).first();
                 }
+            }
+
+            if (await reportLink.count() === 0 && opcionReporte === 11) {
+                reportLink = reportPage.locator('a:has-text("Formación a padres"), a:has-text("Formacion a padres"), span:has-text("Formación a padres")').first();
             }
 
             if (await reportLink.count() === 0) {
@@ -691,6 +709,36 @@ async function main() {
                     await seleccionarSSRSByLabel('Estado UDS Contrato*', 'Activo');
                     await seleccionarSSRSByLabel('Vigencia del Servicio *', '2026'); 
                     await seleccionarSSRSByLabel('Tipo de Reporte*', 'Todas las UDS');
+                } else if (opcionReporte === 11) {
+                    console.log('    👉 Llenando filtros de Formación a padres y/o cuidadores...');
+                    await seleccionarSSRSByLabel('Dirección', 'Dirección de Primera Infancia') || await seleccionarSSRSByLabel('Direccion', 'Direccion de Primera Infancia');
+                    await seleccionarSSRSByLabel('Vigencia Contrato', asc.vigenciaContrato || '2024');
+                    await seleccionarSSRSByLabel('Regional de la UDS', 'Bogota D.C.') || await seleccionarSSRSByLabel('Regional', 'Bogota D.C.');
+                    await seleccionarSSRSByLabel('Centro zonal de la UDS', obtenerCentroZonal(asc)) || await seleccionarSSRSByLabel('Centro zonal', obtenerCentroZonal(asc));
+                    await seleccionarSSRSByLabel('Municipio de la UDS', 'Bogota, D.C.') || await seleccionarSSRSByLabel('Municipio', 'Bogota, D.C.');
+
+                    // Código UDS: marcar NULL para traer todas las UDS del contrato
+                    try {
+                        const chkNull = reportFrame.locator('input[id*="cbNull"][id*="ctl13"], input[id*="cbNull"]').first();
+                        if (await chkNull.count() > 0 && !(await chkNull.isChecked().catch(() => false))) {
+                            await chkNull.check().catch(() => chkNull.evaluate(n => { n.checked = true; n.click && n.click(); }));
+                            await reportPage.waitForTimeout(500);
+                        }
+                    } catch(eNull) {}
+
+                    // Nombre EAS: se deja en Seleccione
+                    // Numero del contrato
+                    await seleccionarSSRSByLabel('Numero del contrato', asc.numeroContrato);
+                    await reportPage.waitForTimeout(500);
+                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+
+                    // Año de atención *
+                    await seleccionarSSRSByLabel('Año de atención', '2026') || await seleccionarSSRSByLabel('Ano de atencion', '2026');
+
+                    // Servicio de la UDS: se deja en blanco / "Seleccione" (instrucción explícita)
+
+                    // Mes de Formación * (por defecto mes actual)
+                    await seleccionarSSRSByLabel('Mes de Formación', mesAtencion) || await seleccionarSSRSByLabel('Mes de Formacion', mesAtencion);
                 }
             } catch(e) {
                 console.log(c.rojo("  ⚠️ Posible problema con los filtros SSRS: " + e.message));
@@ -802,11 +850,12 @@ async function main() {
             
         reportPage.setDefaultTimeout(30000); // restaurar
         
-        const prefijo = opcionReporte === 1 ? 'Beneficiarios' : (opcionReporte === 2 ? 'Nutricion' : (opcionReporte === 4 ? 'Unidades' : 'Asistencia'));
+        const prefijo = opcionReporte === 1 ? 'Beneficiarios' : (opcionReporte === 2 ? 'Nutricion' : (opcionReporte === 4 ? 'Unidades' : (opcionReporte === 11 ? 'Formacion' : 'Asistencia')));
         let tipoCarpeta = 'activos';
         if (opcionReporte === 2) tipoCarpeta = 'nutricion';
         if (opcionReporte === 3 || prefijo === 'Asistencia') tipoCarpeta = 'ram';
         if (opcionReporte === 4) tipoCarpeta = 'unidades';
+        if (opcionReporte === 11) tipoCarpeta = 'formacion';
 
         const asocClean = asc.nombreCorto.replace(/[^a-z0-9]/gi, '_');
         const fileName = `${prefijo}_${asocClean}.xlsx`;
