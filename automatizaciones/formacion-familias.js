@@ -74,6 +74,131 @@ function guardarLog(resultado) {
   return archivo;
 }
 
+function generarReporteFormacionExcel({ fechaFormacion, subidos = [], omitidos = [], fallidos = [] }) {
+  const xlsx = require('xlsx');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}`;
+  const fileName = `Reporte_Formacion_${stamp}.xlsx`;
+
+  const dirReportes = path.join(__dirname, '..', 'reportes', 'formacion');
+  const dirDocs = path.join(__dirname, '..', 'docs', 'reportes', 'formacion');
+  if (!fs.existsSync(dirReportes)) fs.mkdirSync(dirReportes, { recursive: true });
+  if (!fs.existsSync(dirDocs)) fs.mkdirSync(dirDocs, { recursive: true });
+
+  const total = subidos.length + omitidos.length + fallidos.length;
+  const rowsResumen = [
+    { Concepto: 'Fecha de Formación', Valor: fechaFormacion || fechaHoy() },
+    { Concepto: 'Fecha de Generación Reporte', Valor: `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}` },
+    { Concepto: 'Total Jardines Procesados', Valor: total },
+    { Concepto: 'Subidos Exitosamente', Valor: subidos.length },
+    { Concepto: 'Omitidos (Sin niños cargados en Cuéntame)', Valor: omitidos.length },
+    { Concepto: 'No Subidos (Con Error)', Valor: fallidos.length }
+  ];
+
+  const rowsDetalle = [];
+  let idx = 1;
+  for (const s of subidos) {
+    rowsDetalle.push({
+      '#': idx++,
+      Estado: 'SUBIDO',
+      Asociacion: s.asociacion || '',
+      Jardin_UDS: s.nombre || '',
+      Codigo_UDS: s.codigo || '',
+      Beneficiarios: s.beneficiarios ?? '',
+      Tema: s.tema || '',
+      Fecha_Formacion: fechaFormacion || '',
+      Detalle_Motivo: s.confirmadoSinCantidad ? 'Guardado en Cuéntame (sin número confirmado)' : 'Registrado correctamente'
+    });
+  }
+  for (const o of omitidos) {
+    rowsDetalle.push({
+      '#': idx++,
+      Estado: 'OMITIDO (SIN NIÑOS)',
+      Asociacion: o.asociacion || '',
+      Jardin_UDS: o.nombre || '',
+      Codigo_UDS: o.codigo || '',
+      Beneficiarios: 0,
+      Tema: o.tema || '',
+      Fecha_Formacion: fechaFormacion || '',
+      Detalle_Motivo: 'El jardín no tiene niños cargados en el formulario de Cuéntame'
+    });
+  }
+  for (const f of fallidos) {
+    rowsDetalle.push({
+      '#': idx++,
+      Estado: 'NO SUBIDO (ERROR)',
+      Asociacion: f.asociacion || '',
+      Jardin_UDS: f.nombre || '',
+      Codigo_UDS: f.codigo || '',
+      Beneficiarios: 0,
+      Tema: f.tema || '',
+      Fecha_Formacion: fechaFormacion || '',
+      Detalle_Motivo: f.error || 'Error desconocido durante el registro'
+    });
+  }
+
+  const rowsNoSubidos = rowsDetalle.filter(r => r.Estado !== 'SUBIDO');
+  if (rowsNoSubidos.length === 0) {
+    rowsNoSubidos.push({
+      '#': 1,
+      Estado: 'SIN NOVEDAD',
+      Asociacion: '-',
+      Jardin_UDS: 'Todos los jardines se subieron correctamente',
+      Codigo_UDS: '-',
+      Beneficiarios: '-',
+      Tema: '-',
+      Fecha_Formacion: fechaFormacion || '',
+      Detalle_Motivo: '100% exitoso'
+    });
+  }
+
+  const wb = xlsx.utils.book_new();
+  const wsRes = xlsx.utils.json_to_sheet(rowsResumen);
+  wsRes['!cols'] = [{ wch: 40 }, { wch: 24 }];
+  const wsDet = xlsx.utils.json_to_sheet(rowsDetalle);
+  wsDet['!cols'] = [{ wch: 5 }, { wch: 22 }, { wch: 24 }, { wch: 32 }, { wch: 16 }, { wch: 13 }, { wch: 45 }, { wch: 16 }, { wch: 45 }];
+  const wsNo = xlsx.utils.json_to_sheet(rowsNoSubidos);
+  wsNo['!cols'] = wsDet['!cols'];
+
+  xlsx.utils.book_append_sheet(wb, wsRes, 'Resumen');
+  xlsx.utils.book_append_sheet(wb, wsDet, 'Detalle Completo');
+  xlsx.utils.book_append_sheet(wb, wsNo, 'No Subidos y Omitidos');
+
+  const outPath = path.join(dirReportes, fileName);
+  const docsPath = path.join(dirDocs, fileName);
+  xlsx.writeFile(wb, outPath);
+  try { fs.copyFileSync(outPath, docsPath); } catch (e) {}
+  return outPath;
+}
+
+async function reportarEstadoComandoFormacion(comandoId, estado, mensaje) {
+  if (!comandoId) return;
+  const http = require('http');
+  const https = require('https');
+  const body = JSON.stringify({ id: comandoId, estado, mensaje });
+  const enviar = (urlStr) => new Promise((resolve) => {
+    try {
+      const u = new URL(urlStr);
+      const transport = u.protocol === 'https:' ? https : http;
+      const req = transport.request(u, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        timeout: 6000
+      }, (res) => { res.on('data', () => {}); res.on('end', resolve); });
+      req.on('error', resolve);
+      req.on('timeout', () => { req.destroy(); resolve(); });
+      req.write(body);
+      req.end();
+    } catch (e) { resolve(); }
+  });
+  const renderBase = process.env.PORTAL_URL || 'https://portal-cuentame.onrender.com';
+  await Promise.all([
+    enviar('http://127.0.0.1:3939/api/actualizar-comando'),
+    enviar(`${renderBase}/api/admin/actualizar-comando-agente`)
+  ]);
+}
+
 function detectarNombreAsociacionTexto(texto) {
   const clean = removeAccentsStr(texto);
   if (!clean) return 'DESCONOCIDA';
@@ -980,25 +1105,27 @@ async function main() {
 
         try {
             const { exitoso, cantidadBenef, sinNinos } = await registrarFormacion(page, jardin, config, opcionesProcesamiento);
+            const itemBase = { ...jardin, tema: opcionesProcesamiento.tema };
 
             if (sinNinos) {
                 console.log(c.amarillo(`⏭️ Omitido (el jardín no tiene niños cargados en Cuéntame).`));
-                exitososActual.push({ ...jardin, beneficiarios: 0, omitidoSinNinos: true });
-                exitososTotales.push({ ...jardin, beneficiarios: 0, omitidoSinNinos: true });
+                exitososActual.push({ ...itemBase, beneficiarios: 0, omitidoSinNinos: true });
+                exitososTotales.push({ ...itemBase, beneficiarios: 0, omitidoSinNinos: true });
             } else if (exitoso) {
                 console.log(c.verde(`✅ ${cantidadBenef} beneficiarios registrados (${c.cyan(opcionesProcesamiento.tema.substring(0, 30))}...)`));
-                exitososActual.push({ ...jardin, beneficiarios: cantidadBenef });
-                exitososTotales.push({ ...jardin, beneficiarios: cantidadBenef });
+                exitososActual.push({ ...itemBase, beneficiarios: cantidadBenef });
+                exitososTotales.push({ ...itemBase, beneficiarios: cantidadBenef });
             } else {
                 console.log(c.amarillo('⚠️ Guardado (sin confirmar cantidad)'));
-                exitososActual.push({ ...jardin, beneficiarios: '?' });
-                exitososTotales.push({ ...jardin, beneficiarios: '?' });
+                exitososActual.push({ ...itemBase, beneficiarios: '?', confirmadoSinCantidad: true });
+                exitososTotales.push({ ...itemBase, beneficiarios: '?', confirmadoSinCantidad: true });
             }
         } catch (err) {
             const mensaje = err.message || String(err);
             console.log(c.rojo(`❌ Error: ${mensaje.slice(0, 80)}`));
-            fallidosActual.push({ ...jardin, error: mensaje });
-            fallidosTotales.push({ ...jardin, error: mensaje });
+            const itemErr = { ...jardin, tema: opcionesProcesamiento.tema, error: mensaje };
+            fallidosActual.push(itemErr);
+            fallidosTotales.push(itemErr);
 
             await page.goto(URL_FORMACION, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
             await page.waitForTimeout(300);
@@ -1023,21 +1150,59 @@ async function main() {
     }
   }
 
+  const subidosTotales = exitososTotales.filter(x => !x.omitidoSinNinos);
+  const omitidosTotales = exitososTotales.filter(x => x.omitidoSinNinos);
+
   console.log(c.verde(`\n  ╔══════════════════════════════════════════╗`));
   console.log(c.verde(`  ║         🎉 PROCESAMIENTO COMPLETO        ║`));
   console.log(c.verde(`  ╚══════════════════════════════════════════╝\n`));
-  console.log(`  ✅ Exitosos Totales: ${c.verde(c.negrita(exitososTotales.length))}`);
-  console.log(`  ❌ Fallidos Totales: ${c.rojo(c.negrita(fallidosTotales.length))}\n`);
+  console.log(`  ✅ Subidos con éxito:       ${c.verde(c.negrita(subidosTotales.length))}`);
+  console.log(`  ⏭️  Omitidos (sin niños):    ${c.amarillo(c.negrita(omitidosTotales.length))}`);
+  console.log(`  ❌ No subidos (con error):  ${c.rojo(c.negrita(fallidosTotales.length))}\n`);
+
+  if (omitidosTotales.length > 0) {
+    console.log(c.amarillo('  ⏭️ Jardines omitidos por no tener niños cargados:'));
+    omitidosTotales.forEach((o, i) => console.log(c.gris(`     ${i + 1}. ${o.nombre} (${o.asociacion})`)));
+    console.log('');
+  }
+  if (fallidosTotales.length > 0) {
+    console.log(c.rojo('  ❌ Jardines que NO se pudieron subir:'));
+    fallidosTotales.forEach((f, i) => console.log(c.rojo(`     ${i + 1}. ${f.nombre} (${f.asociacion}) -> ${String(f.error || '').slice(0, 90)}`)));
+    console.log('');
+  }
 
   const log = {
     fecha: new Date().toISOString(),
     fechaFormacion: config.hoy,
-    exitosos: exitososTotales.length,
+    exitosos: subidosTotales.length,
+    omitidos: omitidosTotales.length,
     fallidos: fallidosTotales.length,
-    detalle: { exitosos: exitososTotales, fallidos: fallidosTotales },
+    detalle: { subidos: subidosTotales, omitidos: omitidosTotales, exitosos: exitososTotales, fallidos: fallidosTotales },
   };
   const archivoLog = guardarLog(log);
-  console.log(c.gris(`  📄 Log guardado en: ${archivoLog}\n`));
+  console.log(c.gris(`  📄 Log JSON guardado en: ${archivoLog}`));
+
+  let rutaReporteExcel = null;
+  try {
+    rutaReporteExcel = generarReporteFormacionExcel({
+      fechaFormacion: config.hoy,
+      subidos: subidosTotales,
+      omitidos: omitidosTotales,
+      fallidos: fallidosTotales
+    });
+    console.log(c.verde(`  📊 Reporte Excel generado en: ${rutaReporteExcel}\n`));
+    try {
+      const fileToSelect = path.resolve(rutaReporteExcel).replace(/\//g, '\\');
+      require('child_process').exec(`explorer.exe /select,"${fileToSelect}"`);
+    } catch (eExp) {}
+  } catch (eRep) {
+    console.log(c.amarillo(`  ⚠️ No se pudo generar el reporte Excel: ${eRep.message}\n`));
+  }
+
+  if (payloadModoAuto && payloadModoAuto.comandoId) {
+    const msgResumen = `Formación completada: ${subidosTotales.length} subidos, ${omitidosTotales.length} sin niños, ${fallidosTotales.length} con error.`;
+    await reportarEstadoComandoFormacion(payloadModoAuto.comandoId, 'COMPLETADO', msgResumen);
+  }
 
   console.log(c.verde('  👋 Volviendo al menu principal...\n'));
   if (browser) {
