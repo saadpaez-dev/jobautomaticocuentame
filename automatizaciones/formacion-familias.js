@@ -215,35 +215,41 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
   await seleccionarUnidad(page, frame, jardin.codigo);
 
   console.log('  👉 Esperando a que el sistema cargue Modalidad, Temas y Beneficiarios...');
-  const cargado = await frame.locator('body').evaluate(async () => {
-    const inicio = Date.now();
-    while (Date.now() - inicio < 25000) {
-      const tema = document.querySelector('select[id*="Tema"], select[name*="Tema"]');
-      const table = document.querySelector('table[id*="Beneficiario"], table[id*="gvBeneficiarios"]');
-      const checks = document.querySelectorAll('input[type="checkbox"]');
-      const mod = document.querySelector('input[id*="Modalidad"], input[name*="Modalidad"]');
+  const esperarCamposFormulario = async (timeoutMs = 10000) => {
+    return await frame.locator('body').evaluate(async (bodyEl, maxMs) => {
+      const inicio = Date.now();
+      while (Date.now() - inicio < maxMs) {
+        const tema = document.querySelector('select[id*="Tema"], select[name*="Tema"]');
+        const table = document.querySelector('table[id*="Beneficiario"], table[id*="gvBeneficiarios"]');
+        const checks = document.querySelectorAll('input[type="checkbox"]');
+        const mod = document.querySelector('input[id*="Modalidad"], input[name*="Modalidad"]');
 
-      const temaListo = tema && tema.options && tema.options.length > 1;
-      const benefListo = (table !== null) || checks.length > 0;
-      const modListo = mod && mod.value && mod.value.trim().length > 0;
+        const temaListo = tema && tema.options && tema.options.length > 1;
+        const benefListo = (table !== null) || checks.length > 0;
+        const modListo = mod && mod.value && mod.value.trim().length > 0;
 
-      if (temaListo && (benefListo || modListo)) {
-        return true;
+        if (temaListo && (benefListo || modListo)) {
+          return true;
+        }
+        await new Promise(r => setTimeout(r, 200));
       }
-      await new Promise(r => setTimeout(r, 200));
-    }
-    return false;
-  }).catch(() => false);
+      return false;
+    }, timeoutMs).catch(() => false);
+  };
+
+  let cargado = await esperarCamposFormulario(8000);
 
   if (!cargado) {
-    // Si la UDS fue colocada pero el postback btnLLenarModalidadTema no disparó, forzarlo
+    // Si la UDS fue colocada pero el postback btnLLenarModalidadTema no disparó, forzarlo desde el DOM del iframe
     console.log(c.amarillo('  ⚠️ Forzando carga de modalidad y temas con postback...'));
-    await frame.evaluate(() => {
-      if (typeof __doPostBack === 'function') {
-        __doPostBack('btnLLenarModalidadTema', '');
-      }
+    await esperarPostBackReactivo(page, async () => {
+      await frame.locator('body').evaluate(() => {
+        if (typeof __doPostBack === 'function') {
+          __doPostBack('btnLLenarModalidadTema', '');
+        }
+      }).catch(() => {});
     }).catch(() => {});
-    await page.waitForTimeout(2500);
+    cargado = await esperarCamposFormulario(15000);
   }
 
   // 1. Fecha Formación (Asignación directa DOM + soporte de máscara AjaxControlToolkit)
@@ -297,34 +303,54 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
   valFechaActual = await campoFechaFormacion.inputValue().catch(() => '');
   console.log(c.verde(`    ✅ [Fecha Formación]: ${valFechaActual || hoy}`));
 
-  // 2. Horas Formación
-  const horas = config.horas || HORAS_FORMACION;
-  const campoHoras = frame.locator('input[id*="Horas"], input[name*="Horas"]').first();
-  await campoHoras.clear().catch(() => {});
-  await campoHoras.fill(horas);
-  console.log(c.verde(`    ✅ [Horas Formación]: ${horas}`));
+  // Helper robusto para diligenciar Horas Formación (evita que un postback lo deje vacío)
+  const horas = String(config.horas || HORAS_FORMACION).trim();
+  const llenarHorasFormacion = async () => {
+    const campoHoras = frame.locator('input[id*="Hora" i], input[name*="Hora" i], input[id*="NumeroHora" i], input[id*="NumHora" i]').first();
+    await campoHoras.waitFor({ state: 'attached', timeout: 8000 }).catch(() => {});
+    if (await campoHoras.count() === 0) return false;
+    await campoHoras.click({ force: true }).catch(() => {});
+    await campoHoras.fill('').catch(() => {});
+    await campoHoras.fill(horas).catch(() => {});
+    let valH = await campoHoras.inputValue().catch(() => '');
+    if (String(valH).trim() !== horas) {
+      await campoHoras.evaluate((el, h) => {
+        el.focus();
+        el.value = h;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      }, horas).catch(() => {});
+      valH = await campoHoras.inputValue().catch(() => '');
+    }
+    return String(valH).trim() === horas;
+  };
 
-  // 3. Tipo de Encuentro
+  // 2. Tipo de Encuentro y Tema Oficial primero (por si disparan postback en ASP.NET)
   const tipoEncuentro = config.tipoEncuentro || TIPO_ENCUENTRO;
   const dropdownEncuentro = frame.locator('select[id*="TipoEncuentro"], select[id*="Encuentro"], select[name*="Encuentro"]').first();
   await seleccionarDropdownSeguro(dropdownEncuentro, tipoEncuentro, 'Tipo de Encuentro');
+
+  const dropdownTema = frame.locator('select[id*="Tema"], select[name*="Tema"]').first();
+  await seleccionarDropdownSeguro(dropdownTema, tema, 'Tema Oficial');
+
+  // 3. Horas Formación
+  const okHoras = await llenarHorasFormacion();
+  console.log(okHoras ? c.verde(`    ✅ [Horas Formación]: ${horas}`) : c.amarillo(`    ⚠️ [Horas Formación]: Intentado (${horas})`));
 
   // 4. Observaciones
   const campoObs = frame.locator('textarea[id*="Observaciones"], textarea[name*="Observaciones"]').first();
   await campoObs.fill(observaciones);
   console.log(c.verde(`    ✅ [Observaciones]: Diligenciadas`));
 
-  // 5. Tema Oficial de Formación
-  const dropdownTema = frame.locator('select[id*="Tema"], select[name*="Tema"]').first();
-  await seleccionarDropdownSeguro(dropdownTema, tema, 'Tema Oficial');
-
   let cantidadBenef = 0;
 
   if (procesarTodosNinos) {
     const checkboxTodos = frame.locator('input[type="checkbox"]').first();
+    await checkboxTodos.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {});
     const estaChecked = await checkboxTodos.isChecked().catch(() => false);
     if (!estaChecked) {
-      await checkboxTodos.click();
+      await checkboxTodos.check({ force: true }).catch(() => checkboxTodos.click({ force: true }));
     }
     cantidadBenef = 'TODOS';
   } else {
@@ -463,6 +489,12 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
     cantidadBenef = cantidadSeleccionada;
   }
 
+  // Re-verificar que Horas Formación no haya quedado vacío tras postbacks antes de Guardar
+  const horasAntesGuardar = await frame.locator('input[id*="Hora" i], input[name*="Hora" i], input[id*="NumeroHora" i], input[id*="NumHora" i]').first().inputValue().catch(() => '');
+  if (!String(horasAntesGuardar || '').trim()) {
+    await llenarHorasFormacion();
+  }
+
   console.log('  \x1b[33m% Haciendo clic en Guardar...\x1b[0m');
   let dialogMensaje = '';
   const onDialog = async (dialog) => {
@@ -490,7 +522,7 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
                   dialogMensaje.toLowerCase().includes('guardad');
 
   if (!exitoso) {
-    const erroresVisibles = await frame.evaluate(() => {
+    const erroresVisibles = await frame.locator('body').evaluate(() => {
       const errSpans = Array.from(document.querySelectorAll('.error, span[style*="red"], span[style*="Red"], span[id*="Valida"], span[id*="Validator"]'));
       return errSpans
         .filter(s => s.offsetParent !== null && s.innerText.trim().length > 0)
