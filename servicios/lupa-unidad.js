@@ -83,8 +83,10 @@ async function seleccionarUnidad(page, frame, codigoJardin) {
     throw new Error(`No se encontro vigencia 2026 para el jardin ${codigoJardin}`);
   }
 
-  // Esperar a que el popup se cierre tras transferir la UDS a la ventana principal
-  await popup.waitForEvent('close', { timeout: 6000 }).catch(() => {});
+  // Esperar a que el popup se cierre tras transferir la UDS a la ventana principal (si aún no cerró)
+  if (!popup.isClosed()) {
+    await popup.waitForEvent('close', { timeout: 3000 }).catch(() => {});
+  }
 }
 
 /**

@@ -183,33 +183,37 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
   // Ir al MasterPrincipal si no lo estamos
   if (!page.url().includes('MasterPrincipal')) {
       await page.goto(URL_FORMACION, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(800);
   }
 
-  // Identificar el frame del menu
-  let rootMenu = page.frame({ name: 'frameMenu' }) || page.frame({ name: 'Opciones' }) || page;
-  
-  console.log('  \x1b[33m% Desplegando menus "Rub online" y "Beneficiario"...\x1b[0m');
-  await expandirMenu(page, ['Rub online', 'Beneficiario']);
-  
-  console.log('  \x1b[33m% Clic en "Seguimiento formacion a padres/cuidadores"...\x1b[0m');
-  await rootMenu.evaluate(() => {
-      const normalize = str => str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-      const links = Array.from(document.querySelectorAll('a'));
-      const target = links.find(l => normalize(l.innerText).includes('seguimiento formacion a padres'));
-      if (target) target.click();
-  }).catch(()=>{});
-  await page.waitForTimeout(800);
-  await page.waitForTimeout(800);
+  let frame = page.frameLocator('iframe').last();
+  const btnNuevoSelector = '#btnNuevo, input[type="image"][src*="nuevo"], input[type="image"][title*="Nuevo"], a#btnNuevo';
+  let btnNuevo = frame.locator(btnNuevoSelector).first();
+  const yaEnListadoFormacion = await btnNuevo.isVisible({ timeout: 350 }).catch(() => false);
 
-  const frame = page.frameLocator('iframe').last();
+  if (!yaEnListadoFormacion) {
+      // Identificar el frame del menu
+      let rootMenu = page.frame({ name: 'frameMenu' }) || page.frame({ name: 'Opciones' }) || page;
+
+      console.log('  \x1b[33m% Desplegando menus "Rub online" y "Beneficiario"...\x1b[0m');
+      await expandirMenu(page, ['Rub online', 'Beneficiario']);
+
+      console.log('  \x1b[33m% Clic en "Seguimiento formacion a padres/cuidadores"...\x1b[0m');
+      await rootMenu.evaluate(() => {
+          const normalize = str => str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+          const links = Array.from(document.querySelectorAll('a'));
+          const target = links.find(l => normalize(l.innerText).includes('seguimiento formacion a padres'));
+          if (target) target.click();
+      }).catch(()=>{});
+
+      frame = page.frameLocator('iframe').last();
+      btnNuevo = frame.locator(btnNuevoSelector).first();
+      await btnNuevo.waitFor({ state: 'visible', timeout: 15000 });
+  }
 
   console.log('  👉 Clic en el boton Nuevo (+)...');
-  const btnNuevo = frame.locator('#btnNuevo, input[type="image"][src*="nuevo"], input[type="image"][title*="Nuevo"], a#btnNuevo').first();
-  await btnNuevo.waitFor({ state: 'visible', timeout: 15000 });
-  await esperarPostBackReactivo(page, async () => {
-    await btnNuevo.click();
-  });
+  await btnNuevo.click();
+  // Esperar reactivamente a que cargue el formulario (lupa UDS o FechaFormacion visible)
+  await frame.locator('img[id*="imgBCodigoUsuario"], input[id*="FechaFormacion"], input[name*="FechaFormacion"]').first().waitFor({ state: 'visible', timeout: 12000 });
 
   console.log(`  👉 Buscando UDS: ${jardin.nombre}...`);
   await seleccionarUnidad(page, frame, jardin.codigo);
@@ -506,9 +510,26 @@ async function registrarFormacion(page, jardin, config, opcionesProcesamiento) {
 
   try {
     const btnGuardar = frame.locator('#btnGuardar, input[type="image"][src*="grabar"], input[type="image"][src*="save"], input[type="image"][title*="Guardar"], img[src*="grabar"], img[src*="save"], img[title*="Guardar"], img[alt*="Guardar"]').first();
-    await esperarPostBackReactivo(page, async () => {
-      await btnGuardar.click();
-    });
+    await btnGuardar.click();
+    // Esperar reactivamente respuesta del guardado (mensaje de éxito, retorno a lista o error visible)
+    await frame.locator('body').evaluate(async () => {
+      const inicio = Date.now();
+      while (Date.now() - inicio < 12000) {
+        const html = document.body ? document.body.innerHTML : '';
+        if (html.includes('beneficiarios han sido ingresados') ||
+            html.includes('registrado') ||
+            html.includes('guardado') ||
+            html.includes('correctamente') ||
+            document.querySelector('#btnNuevo, input[type="image"][src*="nuevo"], a#btnNuevo')) {
+          return true;
+        }
+        const errVis = Array.from(document.querySelectorAll('.error, span[style*="red"], span[style*="Red"], span[id*="Valida"], span[id*="Validator"]'))
+          .some(s => s.offsetParent !== null && s.innerText.trim().length > 0);
+        if (errVis) return true;
+        await new Promise(r => setTimeout(r, 150));
+      }
+      return false;
+    }).catch(() => {});
   } finally {
     page.off('dialog', onDialog);
   }
@@ -821,9 +842,9 @@ async function main() {
             fallidosTotales.push({ ...jardin, error: mensaje });
 
             await page.goto(URL_FORMACION, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-            await page.waitForTimeout(800);
+            await page.waitForTimeout(300);
         }
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(150);
     }
 
     if (fallidosActual.length > 0) {
