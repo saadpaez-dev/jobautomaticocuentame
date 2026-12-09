@@ -14,5 +14,11 @@ echo  Nube: Conectado a https://portal-cuentame.onrender.com
 echo.
 echo ====================================================================
 echo.
+REM Liberar puerto 3939 si quedó una instancia anterior colgada al cerrar la ventana
+for /f "tokens=5" %%a in ('netstat -aon ^| findstr ":3939 " ^| findstr "LISTENING"') do (
+    echo Cerrando instancia previa del Agente Local ^(PID %%a^)...
+    taskkill /F /T /PID %%a >nul 2>&1
+)
+timeout /t 1 /nobreak >nul
 node servicios/local-bridge.js
 pause
