@@ -776,6 +776,327 @@ async function main() {
                     retirarNinoDeBaseDatosLocal(tarea.nino.documento);
                 }
 
+                // 6. Re-aplicar filtros, consultar beneficiarios y actualizar pantallazo oficial del jardín (UDS)
+                const sanitizarNombreArchivo = (s) => String(s || 'GENERAL').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+                const asocClean = sanitizarNombreArchivo(ascNombre).toUpperCase();
+                const jardinClean = sanitizarNombreArchivo(jNombre).toUpperCase();
+
+                const enviarPostRender = (rutaApi, payloadObj) => new Promise((resolve) => {
+                    try {
+                        const urlObj = new URL(`${RENDER_API}${rutaApi}`);
+                        const body = JSON.stringify(payloadObj);
+                        const mod = urlObj.protocol === 'https:' ? https : require('http');
+                        const req = mod.request(urlObj, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+                            timeout: 15000
+                        }, (resp) => { resp.on('data', () => {}); resp.on('end', resolve); });
+                        req.on('error', () => resolve());
+                        req.on('timeout', () => { req.destroy(); resolve(); });
+                        req.write(body);
+                        req.end();
+                    } catch (e) { resolve(); }
+                });
+
+                try {
+                    console.log(c.cyan(`\n  📸 Actualizando pantallazo de la UDS (${jNombre}) tras desvinculación...`));
+                    await aplicarFiltrosContratoUds();
+                    contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                    const btnConsAct = contentFrame.locator('input[type="submit"][value*="Consultar beneficiario"], input[id*="btnBuscar"]').first();
+                    if (await btnConsAct.count() > 0 && await btnConsAct.isVisible()) {
+                        await esperarPostBackReactivo(page, async () => { await btnConsAct.click(); });
+                    }
+                    await page.waitForTimeout(1500);
+                    contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+
+                    const panJardinDir = path.join(__dirname, '..', 'docs', 'pantallazos', asocClean);
+                    if (!fs.existsSync(panJardinDir)) fs.mkdirSync(panJardinDir, { recursive: true });
+                    const panJardinFile = `Pantallazo_${jardinClean}.png`;
+                    const panJardinPath = path.join(panJardinDir, panJardinFile);
+
+                    await contentFrame.evaluate(() => { document.body.style.zoom = '0.85'; }).catch(() => {});
+                    await page.waitForTimeout(300);
+                    await page.screenshot({ path: panJardinPath, fullPage: true });
+                    await contentFrame.evaluate(() => { document.body.style.zoom = ''; }).catch(() => {});
+
+                    const appPanDir = path.join(__dirname, '..', '..', 'app-cuentame', 'docs', 'pantallazos', asocClean);
+                    try {
+                        if (fs.existsSync(path.join(__dirname, '..', '..', 'app-cuentame'))) {
+                            if (!fs.existsSync(appPanDir)) fs.mkdirSync(appPanDir, { recursive: true });
+                            fs.copyFileSync(panJardinPath, path.join(appPanDir, panJardinFile));
+                        }
+                    } catch (eCopy) {}
+
+                    const b64Jardin = fs.readFileSync(panJardinPath).toString('base64');
+                    await enviarPostRender('/api/admin/subir-pantallazo-jardin', {
+                        asociacion: asocClean,
+                        nombreArchivo: panJardinFile,
+                        base64: b64Jardin
+                    });
+                    console.log(c.verde(`  ✅ Pantallazo de UDS actualizado: ${panJardinFile}`));
+                } catch (ePanUds) {
+                    console.log(c.amarillo(`  ⚠️ No se pudo actualizar el pantallazo de UDS: ${ePanUds.message}`));
+                }
+
+                // 7. Capturar pantallazo individual desde "Información beneficiario" para cada niño desvinculado
+                const navegarAInfoBeneficiario = async () => {
+                    const rootMenu = page.frames().find(f => f.name() === 'frameMenu' || f.name() === 'menu') || page.mainFrame();
+                    const directUrl = await rootMenu.evaluate(() => {
+                        const a = Array.from(document.querySelectorAll('a')).find(el => el.href && el.href.toUpperCase().includes('INFORMACIONBENEFICIARIO'));
+                        return a ? a.href : null;
+                    }).catch(() => null);
+
+                    let cf = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent');
+                    if (directUrl && cf) {
+                        await cf.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+                        await page.waitForTimeout(1000);
+                        return page.frame({ name: 'frameContent' }) || page;
+                    }
+                    await rootMenu.evaluate(() => {
+                        const links = Array.from(document.querySelectorAll('a'));
+                        const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                        const t = links.find(a => (a.href && a.href.toUpperCase().includes('INFORMACIONBENEFICIARIO')) || norm(a.innerText).includes('informacion beneficiario'));
+                        if (t) t.click();
+                    }).catch(() => {});
+                    await page.waitForTimeout(1200);
+                    return page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                };
+
+                const mapTipoDocLabel = (rawTipo) => {
+                    const t = String(rawTipo || '').trim().toUpperCase();
+                    if (t.includes('PPT') || t.includes('TEMPORAL')) return 'PERMISO POR PROTECCION TEMPORAL';
+                    if (t.includes('TI') || t.includes('IDENTIDAD')) return 'TARJETA DE IDENTIDAD';
+                    if (t.includes('CN') || t.includes('NACIDO')) return 'CERTIFICADO NACIDO VIVO';
+                    if (t.includes('NUIP')) return 'NUIP';
+                    if (t.includes('CE') || t.includes('EXTRANJER')) return 'CEDULA DE EXTRANJERIA';
+                    if (t.includes('SD') || t.includes('SIN DOC')) return 'SIN DOCUMENTO';
+                    return 'REGISTRO CIVIL';
+                };
+
+                const parseFechaDesvMs = (str) => {
+                    const m = String(str || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+                    if (!m) return 0;
+                    return new Date(parseInt(m[3], 10), parseInt(m[2], 10) - 1, parseInt(m[1], 10)).getTime();
+                };
+
+                for (const tarea of jGrupo.tareas) {
+                    const docClean = String(tarea.nino.documento || '').replace(/[^a-zA-Z0-9]/g, '').trim();
+                    if (!docClean || docClean.length < 4) {
+                        console.log(c.amarillo(`  ⚠️ Documento inválido o vacío para pantallazo de ${tarea.nino.nombreCompleto}; omitiendo.`));
+                        continue;
+                    }
+
+                    console.log(c.cyan(`\n  📸 Capturando pantallazo en "Información beneficiario" para ${tarea.nino.nombreCompleto} (Doc: ${docClean})...`));
+                    try {
+                        contentFrame = await navegarAInfoBeneficiario();
+                        const tiposCandidatos = Array.from(new Set([
+                            mapTipoDocLabel(tarea.nino.tipoDoc),
+                            'REGISTRO CIVIL',
+                            'PERMISO POR PROTECCION TEMPORAL',
+                            'TARJETA DE IDENTIDAD',
+                            'NUIP',
+                            'CERTIFICADO NACIDO VIVO'
+                        ]));
+
+                        let mejorGlobal = null;
+                        for (const tipoLabel of tiposCandidatos) {
+                            contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                            const selectDoc = contentFrame.locator('select#cphCont_ddlIdTipoDocumento, select[id*="ddlIdTipoDocumento"], select').first();
+                            await selectDoc.waitFor({ state: 'attached', timeout: 8000 }).catch(() => {});
+                            await selectDoc.evaluate((s, targetLabel) => {
+                                const norm = str => (str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+                                const target = norm(targetLabel);
+                                const opts = Array.from(s.options);
+                                const m = opts.find(o => norm(o.text).includes(target) || target.includes(norm(o.text)) || norm(o.value) === target);
+                                if (m) { s.value = m.value; s.dispatchEvent(new Event('change', { bubbles: true })); }
+                            }, tipoLabel).catch(() => {});
+                            await page.waitForTimeout(350);
+
+                            // Validar que el número de documento se ingrese completo y sin truncar
+                            const inputDoc = contentFrame.locator('#cphCont_txtIdentificacion, input[name*="txtIdentificacion"], input[type="text"][id*="Identificacion"], input[type="text"]').first();
+                            await inputDoc.click().catch(() => {});
+                            await inputDoc.fill('').catch(() => {});
+                            await inputDoc.fill(docClean).catch(() => {});
+                            const valLeido = await inputDoc.inputValue().catch(() => '');
+                            if (valLeido !== docClean) {
+                                await inputDoc.evaluate((el, val) => {
+                                    el.removeAttribute('maxlength');
+                                    el.value = val;
+                                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                                }, docClean).catch(() => {});
+                            }
+                            await page.waitForTimeout(250);
+
+                            await esperarPostBackReactivo(page, async () => {
+                                await contentFrame.evaluate(() => {
+                                    const btn = document.getElementById('btnBuscar') || document.querySelector('img[title="Consultar"], img[alt="Consultar"], input[id*="btnBuscar"]');
+                                    if (btn) btn.click();
+                                });
+                            }, 15000);
+                            await page.waitForTimeout(1500);
+                            contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+
+                            const analizarPaginaActual = async () => {
+                                return await contentFrame.evaluate(() => {
+                                    const tablas = Array.from(document.querySelectorAll('table'));
+                                    for (const tabla of tablas) {
+                                        const filas = Array.from(tabla.rows || []);
+                                        if (filas.length < 2) continue;
+                                        const headerCells = Array.from(filas[0].cells || []);
+                                        if (headerCells.length < 15) continue;
+                                        const hTexts = headerCells.map(c => (c.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase());
+                                        if (!hTexts.some(t => t.includes('REGIONAL')) || !hTexts.some(t => t.includes('ESTADO'))) continue;
+
+                                        let idxFechaDesv = hTexts.findIndex(t => t.includes('DESVINCULACION') || t.includes('RETIRO'));
+                                        if (idxFechaDesv === -1) idxFechaDesv = 17;
+                                        let idxEstado = hTexts.findIndex(t => t === 'ESTADO' || t.includes('ESTADO'));
+                                        if (idxEstado === -1) idxEstado = 18;
+
+                                        const rowsData = [];
+                                        for (let r = 1; r < filas.length; r++) {
+                                            const row = filas[r];
+                                            if (row.querySelector('table')) continue;
+                                            const cells = Array.from(row.cells || []);
+                                            if (cells.length < 15) continue;
+                                            rowsData.push({
+                                                rowIndex: r,
+                                                fechaDesv: (cells[idxFechaDesv]?.innerText || '').trim(),
+                                                estado: (cells[idxEstado]?.innerText || '').trim()
+                                            });
+                                        }
+                                        const pagerLinks = Array.from(tabla.querySelectorAll('a[href*="Page$"]')).map(a => ({
+                                            text: (a.innerText || '').trim(),
+                                            href: a.getAttribute('href') || ''
+                                        }));
+                                        return { found: rowsData.length > 0, rowsData, pagerLinks };
+                                    }
+                                    return { found: false, rowsData: [], pagerLinks: [] };
+                                }).catch(() => ({ found: false, rowsData: [], pagerLinks: [] }));
+                            };
+
+                            const pag1 = await analizarPaginaActual();
+                            if (!pag1.found) continue;
+
+                            // Revisar todas las pestañas/páginas si hay paginación para hallar el registro más actual por "Fecha Desvinculacion"
+                            const paginasEvaluadas = [{ pageNum: 1, rowsData: pag1.rowsData }];
+                            const paginasExtra = (pag1.pagerLinks || []).filter(l => /^\d+$/.test(l.text) && l.text !== '1');
+
+                            for (const pLink of paginasExtra) {
+                                await esperarPostBackReactivo(page, async () => {
+                                    await contentFrame.evaluate((pNum) => {
+                                        const a = Array.from(document.querySelectorAll('a[href*="Page$"]')).find(el => (el.innerText || '').trim() === pNum);
+                                        if (a) a.click();
+                                    }, pLink.text);
+                                }, 12000);
+                                await page.waitForTimeout(1000);
+                                contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                                const pagN = await analizarPaginaActual();
+                                if (pagN.found) {
+                                    paginasEvaluadas.push({ pageNum: parseInt(pLink.text, 10), rowsData: pagN.rowsData });
+                                }
+                            }
+
+                            for (const pg of paginasEvaluadas) {
+                                for (const rw of pg.rowsData) {
+                                    const ms = parseFechaDesvMs(rw.fechaDesv);
+                                    const esDesv = rw.estado.toUpperCase().includes('DESVINCULAD') ? 1 : 0;
+                                    if (!mejorGlobal || ms > mejorGlobal.ms || (ms === mejorGlobal.ms && esDesv > mejorGlobal.esDesv) || (ms === mejorGlobal.ms && esDesv === mejorGlobal.esDesv && pg.pageNum >= mejorGlobal.pageNum && rw.rowIndex > mejorGlobal.rowIndex)) {
+                                        mejorGlobal = {
+                                            pageNum: pg.pageNum,
+                                            rowIndex: rw.rowIndex,
+                                            fechaDesv: rw.fechaDesv,
+                                            estado: rw.estado,
+                                            ms,
+                                            esDesv,
+                                            tipoLabel
+                                        };
+                                    }
+                                }
+                            }
+
+                            if (mejorGlobal) {
+                                // Volver a la página donde está el registro más actual si quedamos en otra pestaña
+                                const paginaActual = paginasEvaluadas[paginasEvaluadas.length - 1].pageNum;
+                                if (paginaActual !== mejorGlobal.pageNum) {
+                                    await esperarPostBackReactivo(page, async () => {
+                                        await contentFrame.evaluate((pNum) => {
+                                            const a = Array.from(document.querySelectorAll('a[href*="Page$"]')).find(el => (el.innerText || '').trim() === String(pNum));
+                                            if (a) a.click();
+                                        }, mejorGlobal.pageNum);
+                                    }, 12000);
+                                    await page.waitForTimeout(900);
+                                    contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                                }
+                                break;
+                            }
+                        }
+
+                        if (!mejorGlobal) {
+                            console.log(c.amarillo(`  ⚠️ No se encontraron registros en "Información beneficiario" para ${docClean}.`));
+                            continue;
+                        }
+
+                        // Ajustar zoom/scroll para capturar la tabla completa sin truncar columnas ni filas
+                        await contentFrame.evaluate((targetRowIdx) => {
+                            document.body.style.zoom = '0.76';
+                            const tablas = Array.from(document.querySelectorAll('table'));
+                            for (const tabla of tablas) {
+                                const filas = Array.from(tabla.rows || []);
+                                if (filas.length > targetRowIdx && (filas[0].cells || []).length >= 15) {
+                                    const targetTr = filas[targetRowIdx];
+                                    targetTr.style.outline = '2.5px solid #dc2626';
+                                    targetTr.style.backgroundColor = '#fef2f2';
+                                    targetTr.scrollIntoView({ behavior: 'instant', block: 'center' });
+                                    break;
+                                }
+                            }
+                        }, mejorGlobal.rowIndex).catch(() => {});
+                        await page.waitForTimeout(500);
+
+                        const panDesvDir = path.join(__dirname, '..', 'docs', 'pantallazos', 'desvinculados', asocClean);
+                        if (!fs.existsSync(panDesvDir)) fs.mkdirSync(panDesvDir, { recursive: true });
+                        const nombreClean = sanitizarNombreArchivo(tarea.nino.nombreCompleto);
+                        const panDesvFile = `DESV_${docClean}_${nombreClean}.png`;
+                        const panDesvPath = path.join(panDesvDir, panDesvFile);
+
+                        await page.screenshot({ path: panDesvPath, fullPage: true });
+                        await contentFrame.evaluate(() => { document.body.style.zoom = ''; }).catch(() => {});
+
+                        const appDesvDir = path.join(__dirname, '..', '..', 'app-cuentame', 'docs', 'pantallazos', 'desvinculados', asocClean);
+                        try {
+                            if (fs.existsSync(path.join(__dirname, '..', '..', 'app-cuentame'))) {
+                                if (!fs.existsSync(appDesvDir)) fs.mkdirSync(appDesvDir, { recursive: true });
+                                fs.copyFileSync(panDesvPath, path.join(appDesvDir, panDesvFile));
+                            }
+                        } catch (eCopy) {}
+
+                        const b64Desv = fs.readFileSync(panDesvPath).toString('base64');
+                        await enviarPostRender('/api/admin/subir-pantallazo-desvinculado', {
+                            asociacion: asocClean,
+                            jardin: jNombre,
+                            documento: docClean,
+                            nombreCompleto: tarea.nino.nombreCompleto,
+                            fechaDesvinculacion: mejorGlobal.fechaDesv || tarea.fechaRetiro || '',
+                            nombreArchivo: panDesvFile,
+                            base64: b64Desv
+                        });
+                        console.log(c.verde(`  ✅ Pantallazo de desvinculado guardado y subido (${mejorGlobal.tipoLabel} | Fecha Desv: ${mejorGlobal.fechaDesv || 'N/A'}): ${panDesvFile}`));
+                    } catch (eInfo) {
+                        console.log(c.amarillo(`  ⚠️ Error capturando pantallazo en Información beneficiario para ${docClean}: ${eInfo.message}`));
+                    }
+                }
+
+                // Si hay otro jardín en la misma asociación, regresar a Beneficiario -> Desvincular
+                if (gruposJardin.size > 1) {
+                    try {
+                        const links = await rootMenu.locator('a:text-is("Beneficiario")').all();
+                        if (links.length >= 2) await links[1].evaluate(n => n.click());
+                        else if (links.length === 1) await links[0].evaluate(n => n.click());
+                        await page.waitForTimeout(1000);
+                    } catch (eBack) {}
+                }
+
                 page.off('dialog', dialogHandler);
             }
         } catch (err) {
