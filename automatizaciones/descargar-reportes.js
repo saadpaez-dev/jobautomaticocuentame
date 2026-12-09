@@ -70,7 +70,7 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
 
 async function subirReporteANube(opcionReporte, asc, savePath) {
   if (!savePath || !fs.existsSync(savePath)) return;
-  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : (opcionReporte === 11 ? 'formacion' : null)));
+  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : (opcionReporte === 4 ? 'unidades' : (opcionReporte === 11 ? 'formacion' : null))));
   if (!tipo) return;
   try {
     const http = require('http');
@@ -615,6 +615,10 @@ async function main() {
                 const { expandirMenu } = require('../servicios/autenticacion');
                 await expandirMenu(reportPage, ['REPORTES', 'Reportes', 'Beneficiarios']).catch(() => {});
                 await reportPage.waitForTimeout(400);
+            } else if (opcionReporte === 4) {
+                const { expandirMenu } = require('../servicios/autenticacion');
+                await expandirMenu(reportPage, ['REPORTES', 'Reportes', 'Unidad']).catch(() => {});
+                await reportPage.waitForTimeout(400);
             }
             
             // Si es la opcion 4 (Unidades de servicio), tomamos el ULTIMO que coincida
@@ -698,14 +702,14 @@ async function main() {
                         console.log(c.amarillo('    Por favor enviaselo a la IA (o avisale) para que lea los IDs exactos.'));
                     }
 
-                    await seleccionarSSRSByLabel('Direccion ICBF *', 'Direccion de Primera Infancia');
+                    await seleccionarSSRSByLabel('Dirección ICBF *', 'Dirección de Primera Infancia') || await seleccionarSSRSByLabel('Direccion ICBF *', 'Direccion de Primera Infancia');
                     await seleccionarSSRSByLabel('Vigencia Contrato', asc.vigenciaContrato);
                     await seleccionarSSRSByLabel('Regional UDS', 'Bogota D.C.');
                     await seleccionarSSRSByLabel('Centro Zonal de la UDS', obtenerCentroZonal(asc));
                     await seleccionarSSRSByLabel('Municipio', 'Bogota, D.C.');
-                    await seleccionarSSRSByLabel('Numero Contrato', asc.numeroContrato);
+                    await seleccionarSSRSByLabel('Número Contrato', asc.numeroContrato) || await seleccionarSSRSByLabel('Numero Contrato', asc.numeroContrato);
                     
-                    await seleccionarSSRSByLabel('Estado UDS', 'Activo');
+                    await seleccionarSSRSByLabel('Estado UDS', 'ACTIVA') || await seleccionarSSRSByLabel('Estado UDS', 'Activo');
                     await seleccionarSSRSByLabel('Estado UDS Contrato*', 'Activo');
                     await seleccionarSSRSByLabel('Vigencia del Servicio *', '2026'); 
                     await seleccionarSSRSByLabel('Tipo de Reporte*', 'Todas las UDS');
