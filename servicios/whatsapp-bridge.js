@@ -203,9 +203,10 @@ class WhatsAppBridge {
         for (const c of rawContacts) {
             if (!c || c.isGroup || !c.id || !c.id._serialized) continue;
             const chatId = c.id._serialized;
-            if (!chatId.endsWith('@c.us') && !chatId.endsWith('@lid')) continue;
+            // Excluir @lid (IDs internos de 14-15 dígitos que no son números de teléfono)
+            if (!chatId.endsWith('@c.us')) continue;
             const num = String(c.number || chatId.split('@')[0] || '').replace(/\D/g, '');
-            if (!num || num.length < 7) continue;
+            if (!num || num.length < 7 || num.length > 13) continue;
             const nombre = String(c.name || c.pushname || c.shortName || num).trim();
             if (!contactosMap.has(chatId)) {
                 contactosMap.set(chatId, {
