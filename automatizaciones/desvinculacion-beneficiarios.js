@@ -591,64 +591,70 @@ async function main() {
                     return opts;
                 };
 
-                let selectArea = contentFrame.locator('select[id*="AreaMisional"]').first();
-                if (await selectArea.count() === 0) selectArea = contentFrame.locator('select').nth(0);
-                await waitForAndSelect(selectArea, 'Primera Infancia');
+                const aplicarFiltrosContratoUds = async () => {
+                    contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
 
-                let vigenciaStr = asc.vigenciaContrato || '2026';
-                let selectVigencia = contentFrame.locator('select[id*="Vigencia"]').first();
-                if (await selectVigencia.count() === 0) selectVigencia = contentFrame.locator('select').nth(2);
-                await waitForAndSelect(selectVigencia, vigenciaStr);
+                    let selectArea = contentFrame.locator('select[id*="AreaMisional"]').first();
+                    if (await selectArea.count() === 0) selectArea = contentFrame.locator('select').nth(0);
+                    await waitForAndSelect(selectArea, 'Primera Infancia');
 
-                const selectRegional = contentFrame.locator('select[id*="ddlRegional"], select[id*="Regional"]').first();
-                await waitForAndSelect(selectRegional, 'Bogota D.C.');
+                    let vigenciaStr = asc.vigenciaContrato || '2026';
+                    let selectVigencia = contentFrame.locator('select[id*="Vigencia"]').first();
+                    if (await selectVigencia.count() === 0) selectVigencia = contentFrame.locator('select').nth(2);
+                    await waitForAndSelect(selectVigencia, vigenciaStr);
 
-                const selectContrato = contentFrame.locator('select[id*="ddlContrato"], select[id*="Contrato"]').first();
-                await waitForAndSelect(selectContrato, asc.numeroContrato);
+                    const selectRegional = contentFrame.locator('select[id*="ddlRegional"], select[id*="Regional"]').first();
+                    await waitForAndSelect(selectRegional, 'Bogota D.C.');
 
-                // Seleccionar Servicio
-                const selectServicio = contentFrame.locator('select[id*="ddlServicio"], select[id*="Servicio"]').first();
-                const servOpts = await waitForAndSelect(selectServicio);
+                    const selectContrato = contentFrame.locator('select[id*="ddlContrato"], select[id*="Contrato"]').first();
+                    await waitForAndSelect(selectContrato, asc.numeroContrato);
 
-                if (servOpts && servOpts.length > 0) {
-                    const jMod = (jGrupo.jardin.modalidad || '').toUpperCase();
-                    const esAgrupado = jMod.includes('JARDIN') || jMod.includes('AGRUPADO');
-                    
-                    const servOpts2026 = servOpts.filter(o => /-2026\b/.test(o.t) || o.t.endsWith("2026"));
-                    const poolServ = servOpts2026.length > 0 ? servOpts2026 : servOpts;
+                    // Seleccionar Servicio
+                    const selectServicio = contentFrame.locator('select[id*="ddlServicio"], select[id*="Servicio"]').first();
+                    const servOpts = await waitForAndSelect(selectServicio);
 
-                    let matchServ = null;
-                    if (esAgrupado) {
-                        matchServ = poolServ.find(o => o.t.toUpperCase().includes("420269") || o.t.toUpperCase().includes("JARDIN COMUNITARIO"));
-                    } else {
-                        matchServ = poolServ.find(o => o.t.toUpperCase().includes("420267") || o.t.toUpperCase().includes("HCB"));
+                    if (servOpts && servOpts.length > 0) {
+                        const jMod = (jGrupo.jardin.modalidad || '').toUpperCase();
+                        const esAgrupado = jMod.includes('JARDIN') || jMod.includes('AGRUPADO');
+                        
+                        const servOpts2026 = servOpts.filter(o => /-2026\b/.test(o.t) || o.t.endsWith("2026"));
+                        const poolServ = servOpts2026.length > 0 ? servOpts2026 : servOpts;
+
+                        let matchServ = null;
+                        if (esAgrupado) {
+                            matchServ = poolServ.find(o => o.t.toUpperCase().includes("420269") || o.t.toUpperCase().includes("JARDIN COMUNITARIO"));
+                        } else {
+                            matchServ = poolServ.find(o => o.t.toUpperCase().includes("420267") || o.t.toUpperCase().includes("HCB"));
+                        }
+                        if (!matchServ) matchServ = poolServ[0];
+
+                        const valActual = await selectServicio.inputValue().catch(() => '');
+                        if (valActual !== matchServ.v) {
+                            console.log(c.gris(`    • Cambiando Servicio a: ${matchServ.t}...`));
+                            await seleccionarDropdownReactivo(page, contentFrame, selectServicio, matchServ.v, { dependienteSelector: 'select[id*="ddlUDS"], select[id*="UDS"]' });
+                        }
                     }
-                    if (!matchServ) matchServ = poolServ[0];
 
-                    const valActual = await selectServicio.inputValue().catch(() => '');
-                    if (valActual !== matchServ.v) {
-                        console.log(c.gris(`    • Cambiando Servicio a: ${matchServ.t}...`));
-                        await seleccionarDropdownReactivo(page, contentFrame, selectServicio, matchServ.v, { dependienteSelector: 'select[id*="ddlUDS"], select[id*="UDS"]' });
+                    // Seleccionar UDS (Intentar primero por código Cuéntame exacto, luego por nombre)
+                    const selectUds = contentFrame.locator('select[id*="ddlUDS"], select[id*="UDS"], select[id*="Unidad"]').first();
+                    const codigoSearch = (jGrupo.jardin.codigoUds || '').trim();
+                    const nombreSearch = jNombre;
+
+                    let udsSeleccionada = false;
+                    if (codigoSearch) {
+                        await waitForAndSelect(selectUds, codigoSearch);
+                        const val = await selectUds.inputValue().catch(() => '');
+                        if (val && val !== '0' && val !== '-1' && val !== '') udsSeleccionada = true;
                     }
-                }
+                    if (!udsSeleccionada && nombreSearch) {
+                        await waitForAndSelect(selectUds, nombreSearch);
+                    }
+                    await page.waitForTimeout(500);
 
-                // Seleccionar UDS (Intentar primero por código Cuéntame exacto, luego por nombre)
-                const selectUds = contentFrame.locator('select[id*="ddlUDS"], select[id*="UDS"], select[id*="Unidad"]').first();
-                const codigoSearch = (jGrupo.jardin.codigoUds || '').trim();
-                const nombreSearch = jNombre;
+                    console.log(c.verde(`  ✅ Filtros aplicados para UDS: ${jNombre}`));
+                };
 
-                let udsSeleccionada = false;
-                if (codigoSearch) {
-                    await waitForAndSelect(selectUds, codigoSearch);
-                    const val = await selectUds.inputValue().catch(() => '');
-                    if (val && val !== '0' && val !== '-1' && val !== '') udsSeleccionada = true;
-                }
-                if (!udsSeleccionada && nombreSearch) {
-                    await waitForAndSelect(selectUds, nombreSearch);
-                }
-                await page.waitForTimeout(500);
-
-                console.log(c.verde(`  ✅ Filtros aplicados para UDS: ${jNombre}`));
+                await aplicarFiltrosContratoUds();
 
                 // Dialog handler para alertas de la plataforma
                 const dialogHandler = async dialog => {
@@ -660,6 +666,15 @@ async function main() {
                 // Procesar cada desvinculacion del lote para este Jardin
                 for (const tarea of jGrupo.tareas) {
                     console.log(c.cyan(`\n    👉 Aplicando desvinculacion para: ${tarea.nino.nombreCompleto} (Doc: ${tarea.nino.documento})`));
+
+                    // Cuéntame reinicia los combos Contrato/Servicio/UDS después de guardar una desvinculación: verificar y re-aplicar si están en "Seleccione"
+                    contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                    const valContrato = await contentFrame.locator('select[id*="ddlContrato"], select[id*="Contrato"]').first().inputValue().catch(() => '');
+                    const valUds = await contentFrame.locator('select[id*="ddlUDS"], select[id*="UDS"], select[id*="Unidad"]').first().inputValue().catch(() => '');
+                    if (!valContrato || valContrato === '0' || valContrato === '-1' || !valUds || valUds === '0' || valUds === '-1') {
+                        console.log(c.amarillo('    🔄 Cuéntame reinició los filtros tras guardar; re-aplicando Contrato, Servicio y UDS...'));
+                        await aplicarFiltrosContratoUds();
+                    }
                     
                     // 1. Ingresar Fecha de Retiro
                     const inputFecha = contentFrame.locator('input[type="text"][id*="FechaRetiro"], input[id*="txtFechaRetiro"]').first();
