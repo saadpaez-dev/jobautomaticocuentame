@@ -36,9 +36,11 @@
     "picocolors": "^1.1.1",
     "pizzip": "^3.2.0",
     "playwright": "^1.61.1",
+    "qrcode": "^1.5.4",
     "readline-sync": "^1.4.10",
     "screenshot-desktop": "^1.15.4",
     "tesseract.js": "^7.0.0",
+    "whatsapp-web.js": "^1.34.8",
     "who-growth-standards": "^1.0.1",
     "xlsx": "^0.18.5"
   }

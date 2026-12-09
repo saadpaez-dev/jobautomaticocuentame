@@ -5,3 +5,6 @@ scratch/
 servicios/__pycache__/
 
 reportes/
+
+.wwebjs_auth/
+.wwebjs_cache/

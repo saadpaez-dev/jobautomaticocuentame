@@ -21,11 +21,13 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const path = require('path');
 const url = require('url');
+const WhatsAppBridge = require('./whatsapp-bridge');
 
 const PUERTO = 3939;
 const HOST = '127.0.0.1';
 const ROOT = path.join(__dirname, '..');
 const RENDER_API = 'https://portal-cuentame.onrender.com';
+const waBridge = new WhatsAppBridge(RENDER_API, (...args) => log('info', args.join(' ')));
 
 // ─── Colores para consola ────────────────────────────────────────────────────
 const c = {
@@ -466,6 +468,26 @@ async function despacharComando(cmd) {
             await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando robot de consulta en Cuéntame...');
             lanzarConsultaBeneficiario(cmd.payload || {}, cmd.id);
             await marcarComandoEnNube(cmd.id, 'EJECUTANDO', 'Terminal de consulta en Cuéntame abierta en PC.');
+        } else if (accion === 'WHATSAPP_CONECTAR') {
+            log('ok', `📱 [WhatsApp] Iniciando vinculación WhatsApp Web...`);
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando WhatsApp Web en tu PC...');
+            waBridge.iniciar().catch(err => log('err', `WhatsApp iniciar error: ${err.message}`));
+            await marcarComandoEnNube(cmd.id, 'COMPLETADO', 'WhatsApp Web iniciado. Espera el QR o la conexión en el Portal.');
+        } else if (accion === 'WHATSAPP_SINCRONIZAR') {
+            log('ok', `🔄 [WhatsApp] Sincronizando contactos y etiquetas...`);
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Leyendo contactos y etiquetas de WhatsApp...');
+            const rSync = await waBridge.sincronizarContactosYEtiquetas();
+            await marcarComandoEnNube(cmd.id, 'COMPLETADO', `Sincronizados ${rSync.contactos} contactos y ${rSync.etiquetas} etiquetas.`);
+        } else if (accion === 'WHATSAPP_DESCONECTAR') {
+            log('ok', `🔌 [WhatsApp] Cerrando sesión de WhatsApp...`);
+            await waBridge.cerrarSesion();
+            await marcarComandoEnNube(cmd.id, 'COMPLETADO', 'Sesión de WhatsApp cerrada.');
+        } else if (accion === 'WHATSAPP_ENVIAR') {
+            log('ok', `💬 [WhatsApp] Enviando mensaje/archivo a ${(cmd.payload?.destinatarios || []).length} destinatario(s)...`);
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Enviando por WhatsApp desde tu PC...');
+            const rEnv = await waBridge.enviarMensaje(cmd.payload || {});
+            const msgRes = `Enviados: ${rEnv.enviados}` + (rEnv.fallidos.length ? ` | Fallidos: ${rEnv.fallidos.length}` : '');
+            await marcarComandoEnNube(cmd.id, rEnv.enviados > 0 ? 'COMPLETADO' : 'ERROR', msgRes);
         } else {
             log('warn', `Acción desconocida recibida: ${accion}`);
         }
@@ -598,7 +620,7 @@ async function consultarComandosEnNube() {
 }
 
 async function marcarComandoEnNube(id, estado, mensaje) {
-    if (['COMPLETADO', 'FALLIDO', 'ERROR', 'INTERRUMPIDO', 'CANCELADO', 'SINCRONIZADO'].includes(estado)) {
+    if (['COMPLETADO', 'FALLIDO', 'ERROR', 'INTERRUMPIDO', 'CANCELADO', 'OMITIDO', 'SINCRONIZADO'].includes(estado)) {
         if (comandoActivo && comandoActivo.id === id) {
             comandoActivo = null;
         }
@@ -853,4 +875,12 @@ server.listen(PUERTO, HOST, () => {
     setInterval(consultarComandosEnNube, 3500);
     // Y una primera consulta inmediata de respaldo
     consultarComandosEnNube();
+
+    // 3. Si ya existe sesión previa de WhatsApp (.wwebjs_auth), reconectar automáticamente en segundo plano
+    if (fs.existsSync(path.join(ROOT, '.wwebjs_auth'))) {
+        setTimeout(() => {
+            log('info', '💬 Reconectando sesión guardada de WhatsApp Web...');
+            waBridge.iniciar().catch(() => {});
+        }, 2000);
+    }
 });
