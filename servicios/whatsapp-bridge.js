@@ -217,8 +217,8 @@ class WhatsAppBridge {
             }
         }
         this.contactos = Array.from(contactosMap.values())
-            .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }))
-            .slice(0, 1500);
+            .sort((a, b) => (Number(b.esContacto) - Number(a.esContacto)) || a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }))
+            .slice(0, 4000);
 
         // 2. Etiquetas de WhatsApp Business (si la cuenta es WA Business)
         const etiquetasList = [];
