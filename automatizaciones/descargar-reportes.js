@@ -35,6 +35,7 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
   if (opcionReporte === 3) tipoCarpeta = 'ram';
   if (opcionReporte === 4) tipoCarpeta = 'unidades';
   if (opcionReporte === 11) tipoCarpeta = 'formacion';
+  if (opcionReporte === 12) tipoCarpeta = 'talento_humano';
 
   const asocFolder = (asc.nombreCorto || '').replace(/[^a-z0-9]/gi, '_').replace(/_+/g, '_').toUpperCase().trim();
   if (!asocFolder) return;
@@ -70,7 +71,7 @@ function distribuirReporteAPortal(opcionReporte, asc, savePath) {
 
 async function subirReporteANube(opcionReporte, asc, savePath) {
   if (!savePath || !fs.existsSync(savePath)) return;
-  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : (opcionReporte === 4 ? 'unidades' : (opcionReporte === 11 ? 'formacion' : null))));
+  const tipo = opcionReporte === 2 ? 'nutricion' : (opcionReporte === 3 ? 'ram' : (opcionReporte === 1 ? 'beneficiarios' : (opcionReporte === 4 ? 'unidades' : (opcionReporte === 11 ? 'formacion' : (opcionReporte === 12 ? 'talento_humano' : null)))));
   if (!tipo) return;
   try {
     const http = require('http');
@@ -208,6 +209,7 @@ async function main() {
       console.log(c.amarillo(`  3. Informe de registro asistencia mensual RAM (Por asociación o todas)`));
       console.log(c.amarillo(`  4. Unidades de servicio`));
       console.log(c.amarillo(`  11. Formación a padres y/o cuidadores (Por asociación o todas)`));
+      console.log(c.amarillo(`  12. Talento humano por servicio (Por asociación o todas)`));
       console.log(c.gris(`  ──────────────────────────────────────────────────────────────────`));
       console.log(c.verde(`  🔥 ACTUALIZACIONES MASIVAS PARA EL PORTAL WEB:`));
       console.log(c.cyan(`  5. 🔄 Actualizar Beneficiarios Activos (Todas las asociaciones)`));
@@ -217,9 +219,9 @@ async function main() {
       console.log(c.rojo(`  0. Volver al panel principal (AutoTrabajo / Start)`));
       
       let opcionReporte = -1;
-      const opcionesValidas = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11];
+      const opcionesValidas = [0, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12];
       while (!opcionesValidas.includes(opcionReporte)) {
-        const respuesta = readline.question(c.negrita('\n  > Ingresa el numero del reporte (0-8 o 11): '));
+        const respuesta = readline.question(c.negrita('\n  > Ingresa el numero del reporte (0-8, 11 o 12): '));
         opcionReporte = parseInt(respuesta, 10);
         if (isNaN(opcionReporte)) opcionReporte = -1;
       }
@@ -605,15 +607,19 @@ async function main() {
             
             // 10. TODAS LAS TOMAS: NO
             await seleccionarSSRSByLabel('TODAS LAS TOMAS', 'NO') || await seleccionarSSRSByLabel('TODAS LAS TOMAS', 'No');
-        } else if (opcionReporte === 3 || opcionReporte === 4 || opcionReporte === 11) {
+        } else if (opcionReporte === 3 || opcionReporte === 4 || opcionReporte === 11 || opcionReporte === 12) {
             const reportName = opcionReporte === 3
                 ? "Informe de registro asistencia mensual"
-                : (opcionReporte === 11 ? "Formación a padres y/o cuidadores" : "Unidades de servicio");
+                : (opcionReporte === 11 ? "Formación a padres y/o cuidadores" : (opcionReporte === 12 ? "Talento humano por servicio" : "Unidades de servicio"));
             console.log(`  🚀 Navegando a ${reportName}...\n`);
 
             if (opcionReporte === 11) {
                 const { expandirMenu } = require('../servicios/autenticacion');
                 await expandirMenu(reportPage, ['REPORTES', 'Reportes', 'Beneficiarios']).catch(() => {});
+                await reportPage.waitForTimeout(400);
+            } else if (opcionReporte === 12) {
+                const { expandirMenu } = require('../servicios/autenticacion');
+                await expandirMenu(reportPage, ['REPORTES', 'Reportes', 'Talento humano']).catch(() => {});
                 await reportPage.waitForTimeout(400);
             } else if (opcionReporte === 4) {
                 const { expandirMenu } = require('../servicios/autenticacion');
@@ -638,6 +644,9 @@ async function main() {
 
             if (await reportLink.count() === 0 && opcionReporte === 11) {
                 reportLink = reportPage.locator('a:has-text("Formación a padres"), a:has-text("Formacion a padres"), span:has-text("Formación a padres")').first();
+            }
+            if (await reportLink.count() === 0 && opcionReporte === 12) {
+                reportLink = reportPage.locator('a:has-text("Talento humano por servicio"), span:has-text("Talento humano por servicio")').first();
             }
 
             if (await reportLink.count() === 0) {
@@ -743,6 +752,32 @@ async function main() {
 
                     // Mes de Formación * (por defecto mes actual)
                     await seleccionarSSRSByLabel('Mes de Formación', mesAtencion) || await seleccionarSSRSByLabel('Mes de Formacion', mesAtencion);
+                } else if (opcionReporte === 12) {
+                    console.log('    👉 Llenando filtros de Talento humano por servicio...');
+                    await seleccionarSSRSByLabel('Dirección ICBF', 'Dirección de Primera Infancia') || await seleccionarSSRSByLabel('Direccion ICBF', 'Direccion de Primera Infancia');
+                    await seleccionarSSRSByLabel('Vigencia Contrato', asc.vigenciaContrato || '2024');
+                    await seleccionarSSRSByLabel('Regional Contrato', 'Bogota D.C.');
+                    await seleccionarSSRSByLabel('Número Contrato', asc.numeroContrato) || await seleccionarSSRSByLabel('Numero Contrato', asc.numeroContrato);
+                    await reportPage.waitForTimeout(500);
+                    await esperarSSRSAsyncWait(mainPage, reportFrame, 15000);
+
+                    await seleccionarSSRSByLabel('Vigencia del Servicio', '2026');
+                    await seleccionarSSRSByLabel('Servicio', '(Select All)') || await seleccionarSSRSByLabel('Servicio', '420267');
+                    await seleccionarSSRSByLabel('Regional UDS', 'Bogota D.C.');
+                    await seleccionarSSRSByLabel('Centro Zonal de la UDS', obtenerCentroZonal(asc)) || await seleccionarSSRSByLabel('Centro zonal de la UDS', obtenerCentroZonal(asc));
+                    await seleccionarSSRSByLabel('Municipio', 'Bogota, D.C.');
+
+                    // Código de la UDS: marcar NULL para traer todas las UDS
+                    try {
+                        const chkNull = reportFrame.locator('input[id*="cbNull"]').first();
+                        if (await chkNull.count() > 0 && !(await chkNull.isChecked().catch(() => false))) {
+                            await chkNull.check().catch(() => chkNull.evaluate(n => { n.checked = true; n.click && n.click(); }));
+                            await reportPage.waitForTimeout(400);
+                        }
+                    } catch(eNull) {}
+
+                    await seleccionarSSRSByLabel('Estado Vinculación', 'Activo') || await seleccionarSSRSByLabel('Estado Vinculacion', 'Activo');
+                    await seleccionarSSRSByLabel('Tipo de Unidad', 'Unidad de Servicio');
                 }
             } catch(e) {
                 console.log(c.rojo("  ⚠️ Posible problema con los filtros SSRS: " + e.message));
@@ -854,12 +889,13 @@ async function main() {
             
         reportPage.setDefaultTimeout(30000); // restaurar
         
-        const prefijo = opcionReporte === 1 ? 'Beneficiarios' : (opcionReporte === 2 ? 'Nutricion' : (opcionReporte === 4 ? 'Unidades' : (opcionReporte === 11 ? 'Formacion' : 'Asistencia')));
+        const prefijo = opcionReporte === 1 ? 'Beneficiarios' : (opcionReporte === 2 ? 'Nutricion' : (opcionReporte === 4 ? 'Unidades' : (opcionReporte === 11 ? 'Formacion' : (opcionReporte === 12 ? 'TalentoHumano' : 'Asistencia'))));
         let tipoCarpeta = 'activos';
         if (opcionReporte === 2) tipoCarpeta = 'nutricion';
         if (opcionReporte === 3 || prefijo === 'Asistencia') tipoCarpeta = 'ram';
         if (opcionReporte === 4) tipoCarpeta = 'unidades';
         if (opcionReporte === 11) tipoCarpeta = 'formacion';
+        if (opcionReporte === 12) tipoCarpeta = 'talento_humano';
 
         const asocClean = asc.nombreCorto.replace(/[^a-z0-9]/gi, '_');
         const fileName = `${prefijo}_${asocClean}.xlsx`;
