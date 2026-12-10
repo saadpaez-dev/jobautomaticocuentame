@@ -86,25 +86,25 @@ async function extraerDatosPersonaDeFormulario(frame, esAcudiente = false) {
     await frame.locator('input[id*="txtIdentificacion"], input[id*="txtPrimerNombre"]').first().waitFor({ state: 'attached', timeout: 5000 }).catch(() => {});
 
     const datos = await frame.evaluate((isAcudiente) => {
+        const pickVisible = (elements) => {
+            const vis = elements.filter(el => el.offsetParent !== null);
+            const pool = vis.length > 0 ? vis : elements;
+            if (pool.length === 0) return null;
+            return isAcudiente ? pool[pool.length - 1] : pool[0];
+        };
         const getVal = (selectors) => {
             for (const s of selectors) {
-                const elements = Array.from(document.querySelectorAll(s));
-                if (elements.length > 0) {
-                    const el = isAcudiente ? elements[elements.length - 1] : elements[0];
-                    if (el && el.value && el.value.trim() !== '') return el.value.trim();
-                }
+                const el = pickVisible(Array.from(document.querySelectorAll(s)));
+                if (el && el.value && el.value.trim() !== '') return el.value.trim();
             }
             return '';
         };
         const getSelectText = (selectors) => {
             for (const s of selectors) {
-                const elements = Array.from(document.querySelectorAll(s));
-                if (elements.length > 0) {
-                    const el = isAcudiente ? elements[elements.length - 1] : elements[0];
-                    if (el && el.selectedIndex >= 0) {
-                        const txt = el.options[el.selectedIndex]?.text;
-                        if (txt && txt.trim() !== '' && !txt.toLowerCase().includes('select')) return txt.trim();
-                    }
+                const el = pickVisible(Array.from(document.querySelectorAll(s)));
+                if (el && el.selectedIndex >= 0) {
+                    const txt = el.options[el.selectedIndex]?.text;
+                    if (txt && txt.trim() !== '' && !txt.toLowerCase().includes('seleccione') && !txt.toLowerCase().includes('select')) return txt.trim();
                 }
             }
             return '';
@@ -117,12 +117,12 @@ async function extraerDatosPersonaDeFormulario(frame, esAcudiente = false) {
         const primerApellido = getVal(['input[id*="txtPrimerApellido"]', 'input[id*="PrimerApellido"]']);
         const segundoApellido = getVal(['input[id*="txtSegundoApellido"]', 'input[id*="SegundoApellido"]']);
         
-        const fechaNacimiento = getVal(['input[id*="txtFechaNacimiento"]', 'input[id*="FechaNacimiento"]', 'input[id*="txtFechaNac"]']);
+        const fechaNacimiento = getVal(['input[id*="txtFechaNacimiento"]', 'input[id*="FechaNacimiento"]', 'input[id*="txtFechaNac"]', 'input[id*="Fecha"]']);
         const sexo = getSelectText(['select[id*="ddlSexo"]', 'select[id*="ddlGenero"]', 'select[id*="Sexo"]']);
         
         const pais = getSelectText(['select[id*="ddlPaisNacimiento"]', 'select[id*="ddlPais"]']) || 'COLOMBIA';
-        const departamento = getSelectText(['select[id*="ddlDepartamentoNacimiento"]', 'select[id*="ddlDeptoNacimiento"]', 'select[id*="ddlDepartamento"]']);
-        const municipio = getSelectText(['select[id*="ddlMunicipioNacimiento"]', 'select[id*="ddlMpioNacimiento"]', 'select[id*="ddlMunicipio"]']);
+        const departamento = getSelectText(['select[id*="ddlDepartamentoNacimiento"]', 'select[id*="ddlDeptoNacimiento"]', 'select[id*="ddlDepartamento"]', 'select[id*="Departamento"]', 'select[id*="Depto"]']);
+        const municipio = getSelectText(['select[id*="ddlMunicipioNacimiento"]', 'select[id*="ddlMpioNacimiento"]', 'select[id*="ddlMunicipio"]', 'select[id*="Municipio"]', 'select[id*="Mpio"]']);
 
         return {
             tipoDoc,
@@ -214,6 +214,14 @@ function generarObservacionTicket({
 
     if (datosCuentame.municipio && normalizarTexto(muniNacReal) !== normalizarTexto(datosCuentame.municipio)) {
         obs.push("MUNICIPIO DE NACIMIENTO MAL DIGITADO");
+    }
+
+    const tieneMinusculas = (v) => /[a-zñáéíóúü]/.test(String(v || ''));
+    if (!nombresMal && (tieneMinusculas(datosCuentame.primerNombre) || tieneMinusculas(datosCuentame.segundoNombre))) {
+        obs.push("NOMBRES EN MINUSCULAS (CORREGIR A MAYUSCULAS)");
+    }
+    if (!apellidosMal && (tieneMinusculas(datosCuentame.primerApellido) || tieneMinusculas(datosCuentame.segundoApellido))) {
+        obs.push("APELLIDOS EN MINUSCULAS (CORREGIR A MAYUSCULAS)");
     }
 
     return obs.join(" - ") || "DATOS ACTUALIZADOS";
