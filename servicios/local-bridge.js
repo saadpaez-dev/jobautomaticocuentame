@@ -206,7 +206,7 @@ function lanzarActualizacionReportes(payload = {}, cmdId = 'auto') {
     const pantallazosParam = (payload.incluirPantallazos || opcion === 8) ? '--con-pantallazos' : '';
     const autoPush = payload.autoPush !== false ? `--auto-push` : '';
 
-    const args = ['/c', 'start', 'ACTUALIZANDO BD Y REPORTES - CUENTAME', 'cmd.exe', '/c', batPath, `--opcion=${opcion}`, `--asociacion=${asoc}`, mesParam, mesTomaParam, pantallazosParam, autoPush, '--auto-exit'].filter(Boolean);
+    const args = ['/c', 'start', 'ACTUALIZANDO BD Y REPORTES - CUENTAME', 'cmd.exe', '/c', batPath, `--opcion=${opcion}`, `"--asociacion=${asoc}"`, mesParam, mesTomaParam, pantallazosParam, autoPush, '--auto-exit'].filter(Boolean);
 
     const proc = spawn('cmd.exe', args, {
         cwd: ROOT,
