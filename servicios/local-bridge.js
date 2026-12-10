@@ -272,6 +272,32 @@ function lanzarDesvinculacion(payload = {}, cmdId = 'auto') {
 }
 
 // ─── Lanzar Registro de Peso y Talla en terminal visible ────────────────────
+// ─── Lanzar Ticket de Error de Digitación en terminal visible ─────────────
+function lanzarTicketErrores(payload = {}, cmdId = 'auto') {
+    const colaDir = path.join(ROOT, 'logs', 'cola_comandos');
+    if (!fs.existsSync(colaDir)) fs.mkdirSync(colaDir, { recursive: true });
+    const payloadPath = path.join(colaDir, `ticket_${cmdId}.json`);
+    const payloadConCmd = { ...payload, comandoId: cmdId };
+    fs.writeFileSync(payloadPath, JSON.stringify(payloadConCmd, null, 2), 'utf8');
+
+    const desc = payload.numDocBusq ? `Doc: ${payload.numDocBusq}` : `${payload.pNombreBusq || ''} ${payload.pApellidoBusq || ''}`.trim();
+    log('info', `📝 Lanzando robot de Reportar Error de Digitación (${desc || payload.asociacion || 'Ticket'})...`);
+
+    const batPath = path.join(ROOT, 'Generar_Ticket_Errores.bat');
+    const args = ['/c', 'start', 'REPORTAR ERROR DE DIGITACION - CUENTAME', 'cmd.exe', '/c', batPath, `--payload=${payloadPath}`, '--auto-exit'];
+
+    const proc = spawn('cmd.exe', args, {
+        cwd: ROOT,
+        detached: true,
+        stdio: 'ignore'
+    });
+    proc.on('error', (err) => log('err', 'No se pudo abrir terminal de Ticket: ' + err.message));
+    proc.unref();
+
+    log('ok', 'Terminal de Reportar Error de Digitación abierta en pantalla (PID ' + proc.pid + ')');
+    return { ok: true, pid: proc.pid };
+}
+
 function lanzarRegistroPesoTalla(payload = {}, cmdId = 'auto') {
     const modo = payload.modo || 'masivo';
     log('info', `⚖️ Lanzando robot de Registro de Peso y Talla (${modo.toUpperCase()}) en Cuéntame...`);
@@ -468,6 +494,11 @@ async function despacharComando(cmd) {
             await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando robot de consulta en Cuéntame...');
             lanzarConsultaBeneficiario(cmd.payload || {}, cmd.id);
             await marcarComandoEnNube(cmd.id, 'EJECUTANDO', 'Terminal de consulta en Cuéntame abierta en PC.');
+        } else if (accion === 'REPORTAR_ERROR_DIGITACION' || accion === 'GENERAR_TICKET_ERRORES') {
+            log('ok', `📝 [LATENCIA 0] ¡Orden de REPORTAR ERROR DE DIGITACIÓN recibida! Doc: ${cmd.payload?.numDocBusq || cmd.payload?.pNombreBusq || ''}`);
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando robot de Ticket de Errores en Cuéntame...');
+            lanzarTicketErrores(cmd.payload || {}, cmd.id);
+            await marcarComandoEnNube(cmd.id, 'EJECUTANDO', 'Terminal de Reportar Error de Digitación abierta en PC.');
         } else if (accion === 'WHATSAPP_CONECTAR') {
             log('ok', `📱 [WhatsApp] Iniciando vinculación WhatsApp Web...`);
             await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Iniciando WhatsApp Web en tu PC...');

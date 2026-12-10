@@ -286,17 +286,25 @@ async function generarTicketExcelLimpio({
     return singleExcelPath;
 }
 
-async function procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath }) {
+async function procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath, payload = null }) {
     console.log(c.cyan('\n  ðŸ“§ GENERACION DE CORREO Y ADJUNTOS'));
-    const armarCorreoResp = readline.question(c.negrita('  > Deseas armar/enviar el correo de ticket a la Regional? (s/n) [por defecto s]: ')).trim().toLowerCase();
+    const armarCorreoResp = payload ? (payload.armarCorreo === false ? 'n' : 's') : readline.question(c.negrita('  > Deseas armar/enviar el correo de ticket a la Regional? (s/n) [por defecto s]: ')).trim().toLowerCase();
 
     if (armarCorreoResp === 's' || armarCorreoResp === 'si' || armarCorreoResp === '') {
-        console.log(c.cyan('\n  ðŸ“„ Documento de Soporte Fisico (Registro Civil, TI o Cedula):'));
-        console.log(c.gris('     â€¢ Puedes arrastrar un PDF o una Imagen (.jpg, .jpeg, .png).'));
-        console.log(c.gris('     â€¢ Si es una imagen, se convertira AUTOMATICAMENTE a PDF.\n'));
-
-        const docInputRaw = readline.question(c.negrita('  > Arrastra el documento de soporte (o 0 para omitir adjunto): ')).trim();
-        const docInput = docInputRaw.replace(/^["']|["']$/g, '');
+        let docInput = '';
+        if (payload && payload.soporteBase64 && payload.soporteNombre) {
+            const scratchDir = path.join(__dirname, '..', 'scratch');
+            if (!fs.existsSync(scratchDir)) fs.mkdirSync(scratchDir, { recursive: true });
+            const safeName = String(payload.soporteNombre).replace(/[^a-zA-Z0-9._-]/g, '_');
+            docInput = path.join(scratchDir, 'soporte_' + Date.now() + '_' + safeName);
+            fs.writeFileSync(docInput, Buffer.from(payload.soporteBase64, 'base64'));
+        } else if (!payload) {
+            console.log(c.cyan('\n  📄 Documento de Soporte Fisico (Registro Civil, TI o Cedula):'));
+            console.log(c.gris('     • Puedes arrastrar un PDF o una Imagen (.jpg, .jpeg, .png).'));
+            console.log(c.gris('     • Si es una imagen, se convertira AUTOMATICAMENTE a PDF.\n'));
+            const docInputRaw = readline.question(c.negrita('  > Arrastra el documento de soporte (o 0 para omitir adjunto): ')).trim();
+            docInput = docInputRaw.replace(/^["']|["']$/g, '');
+        }
 
         let rutaPdfAdjunto = null;
         if (docInput !== '0' && docInput !== '') {
@@ -349,10 +357,15 @@ async function procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPat
         const asuntoCorreo = 'Edicion de Datos Primera Infancia';
         const destinatario = 'Mis.Aplicaciones@icbf.gov.co';
 
-        console.log(c.cyan('\n  âœ‰ï¸  Opciones de envio:'));
-        console.log('  1. Enviar correo DIRECTAMENTE via SMTP');
-        console.log('  2. Guardar BORRADOR en Gmail (para revisar antes de enviar)');
-        const modoEnvio = readline.question(c.negrita('  > Selecciona (1 o 2) [por defecto 2]: ')).trim();
+        let modoEnvio = '2';
+        if (payload && payload.modoEnvio) {
+            modoEnvio = String(payload.modoEnvio);
+        } else {
+            console.log(c.cyan('\n  ✉️  Opciones de envio:'));
+            console.log('  1. Enviar correo DIRECTAMENTE via SMTP');
+            console.log('  2. Guardar BORRADOR en Gmail (para revisar antes de enviar)');
+            modoEnvio = readline.question(c.negrita('  > Selecciona (1 o 2) [por defecto 2]: ')).trim();
+        }
 
         const gmailUser = process.env.GMAIL_USER;
         const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, '');
@@ -481,8 +494,18 @@ async function main() {
     console.log(c.cyan('   ðŸŽ« TICKET PARA ERRORES DE DIGITACION'));
     console.log(c.cyan('======================================================\n'));
 
+    const argPayload = process.argv.find(a => a.startsWith('--payload='));
+    let payloadPortal = null;
+    if (argPayload) {
+        const pPath = argPayload.split('=')[1];
+        if (pPath && fs.existsSync(pPath)) payloadPortal = JSON.parse(fs.readFileSync(pPath, 'utf8'));
+    }
     let ascSeleccionada = process.env.ASOCIACION_ACTIVA ? JSON.parse(process.env.ASOCIACION_ACTIVA) : null;
-    if (process.env.ASOCIACION_ACTIVA) {
+    if (payloadPortal && payloadPortal.asociacion) {
+        const normA = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+        const qAsoc = normA(payloadPortal.asociacion);
+        ascSeleccionada = asociaciones.find(a => normA(a.nombreCorto) === qAsoc || normA(a.nombreLargo).includes(qAsoc)) || asociaciones[0];
+    } else if (process.env.ASOCIACION_ACTIVA) {
         ascSeleccionada = JSON.parse(process.env.ASOCIACION_ACTIVA);
     } else {
         console.log(c.gris('Selecciona una asociacion para iniciar el proceso.'));
@@ -525,17 +548,18 @@ async function main() {
     await seleccionarRolYEntrar(page, ascSeleccionada);
     
     // Bucle interactivo para ingresar varios tickets
+    let ejecutadoPortal = false;
     while (true) {
-        console.log(c.cyan('\n------------------------------------------------------'));
-        console.log(c.amarillo('  [1] Consultar otro beneficiario'));
-        console.log(c.rojo('  [0] Volver al menu principal'));
-        
-        let accion = readline.question(c.negrita('\n  > Tu opcion (1 o 0): ')).trim();
-        if (accion === '0') {
-            break;
-        } else if (accion !== '1') {
-            continue;
+        if (payloadPortal && ejecutadoPortal) break;
+        if (!payloadPortal) {
+            console.log(c.cyan('\n------------------------------------------------------'));
+            console.log(c.amarillo('  [1] Consultar otro beneficiario'));
+            console.log(c.rojo('  [0] Volver al menu principal'));
+            let accion = readline.question(c.negrita('\n  > Tu opcion (1 o 0): ')).trim();
+            if (accion === '0') break;
+            else if (accion !== '1') continue;
         }
+        ejecutadoPortal = true;
 
         // Verificar si la sesion se cayo antes de continuar
         if (await verificarConexionOCaida(page)) {
@@ -601,7 +625,7 @@ async function main() {
     console.log(c.cyan('    2. Permiso por Proteccion Temporal'));
     console.log(c.cyan('    3. Partida o Acta de Nacimiento'));
     console.log(c.cyan('    4. Sin Documento'));
-    let tipoDocSel = '';
+    let tipoDocSel = (payloadPortal && payloadPortal.tipoDocBusq) ? String(payloadPortal.tipoDocBusq) : '';
     while(!['1','2','3','4'].includes(tipoDocSel)) {
         tipoDocSel = readline.question(c.cyan('  > Elige una opcion (1-4): ')).trim();
     }
@@ -619,11 +643,11 @@ async function main() {
     let fechaNacBusq = '';
     
     if (valTipoDoc === 'SIN DOCUMENTO') {
-        pNombreBusq = readline.question(c.negrita('\n  > Primer Nombre Beneficiario: ')).trim().toUpperCase();
-        pApellidoBusq = readline.question(c.negrita('  > Primer Apellido Beneficiario: ')).trim().toUpperCase();
-        fechaNacBusq = readline.question(c.negrita('  > Fecha de Nacimiento (DD/MM/AAAA): ')).trim();
+        pNombreBusq = payloadPortal ? String(payloadPortal.pNombreBusq || '').trim().toUpperCase() : readline.question(c.negrita('\n  > Primer Nombre Beneficiario: ')).trim().toUpperCase();
+        pApellidoBusq = payloadPortal ? String(payloadPortal.pApellidoBusq || '').trim().toUpperCase() : readline.question(c.negrita('  > Primer Apellido Beneficiario: ')).trim().toUpperCase();
+        fechaNacBusq = payloadPortal ? String(payloadPortal.fechaNacBusq || '').trim() : readline.question(c.negrita('  > Fecha de Nacimiento (DD/MM/AAAA): ')).trim();
     } else {
-        numDoc = readline.question(c.negrita('\n  > Numero de Documento: ')).trim();
+        numDoc = payloadPortal ? String(payloadPortal.numDocBusq || '').trim() : readline.question(c.negrita('\n  > Numero de Documento: ')).trim();
     }
 
     // Llenar datos de busqueda
@@ -704,7 +728,7 @@ async function main() {
     console.log(c.cyan('\n  > De quien es el error de digitacion?'));
     console.log(c.cyan('    1. Beneficiario (Nino/Nina)'));
     console.log(c.cyan('    2. Acudiente / Jefe de Grupo Familiar'));
-    let tipoError = '';
+    let tipoError = (payloadPortal && payloadPortal.tipoError) ? String(payloadPortal.tipoError) : '';
     while(tipoError !== '1' && tipoError !== '2') {
         tipoError = readline.question(c.cyan('  > Elige una opcion (1-2): ')).trim();
     }
@@ -739,23 +763,26 @@ async function main() {
             const mapTiposInversos = { '1': 'RC', '2': 'TI', '3': 'CC', '4': 'CE', '5': 'PPT', '6': 'PA' };
             console.log(c.cyan('    1. Registro Civil\n    2. Tarjeta de Identidad\n    3. Cedula de Ciudadania\n    4. Cedula de Extranjeria\n    5. PPT\n    6. Pasaporte'));
             
-            let tipoDocReal = '';
-            while(!mapTiposInversos[tipoDocReal]) tipoDocReal = readline.question(c.cyan('  > Tipo Documento (1-6) [Deja en blanco si es igual]: ')).trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod);
-            
-            const ask = (label, current) => {
-                const res = readline.question(`  > ${label} [${current}]: `).trim().toUpperCase();
+            const dc = payloadPortal?.datosCorrectos || {};
+            let tipoDocReal = payloadPortal ? (String(dc.tipoDoc || '').trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod) || '1') : '';
+            while(!mapTiposInversos[tipoDocReal]) tipoDocReal = readline.question(c.cyan('  > Tipo Documento [Deja en blanco si es igual]: ')).trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod);
+            const ask = (label, current, overrideVal) => {
+                if (payloadPortal) {
+                    const ov = String(overrideVal || '').trim().toUpperCase();
+                    return ov === '' ? current : ov;
+                }
+                const res = readline.question('  > ' + label + ' [' + current + ']: ').trim().toUpperCase();
                 return res === '' ? current : res;
             };
-
-            const numDocReal = ask('Numero Documento', datosCuentame.numDoc);
-            const pNombreReal = ask('Primer Nombre', datosCuentame.primerNombre);
-            const sNombreReal = ask('Segundo Nombre', datosCuentame.segundoNombre);
-            const pApellidoReal = ask('Primer Apellido', datosCuentame.primerApellido);
-            const sApellidoReal = ask('Segundo Apellido', datosCuentame.segundoApellido);
-            const fechaNacReal = ask('Fecha de Nacimiento (DD/MM/AAAA)', datosCuentame.fechaNacimiento);
-            const sexoReal = ask('Sexo (HOMBRE/MUJER)', (datosCuentame.sexo || 'MUJER').toUpperCase());
-            const deptoNacReal = ask('Departamento de Nacimiento', (datosCuentame.departamento || 'BOGOTA D.C.').trim());
-            const muniNacReal = ask('Municipio de Nacimiento', (datosCuentame.municipio || 'BOGOTA D.C.').trim());
+            const numDocReal = ask('Numero Documento', datosCuentame.numDoc, dc.numDoc);
+            const pNombreReal = ask('Primer Nombre', datosCuentame.primerNombre, dc.primerNombre);
+            const sNombreReal = ask('Segundo Nombre', datosCuentame.segundoNombre, dc.segundoNombre);
+            const pApellidoReal = ask('Primer Apellido', datosCuentame.primerApellido, dc.primerApellido);
+            const sApellidoReal = ask('Segundo Apellido', datosCuentame.segundoApellido, dc.segundoApellido);
+            const fechaNacReal = ask('Fecha de Nacimiento (DD/MM/AAAA)', datosCuentame.fechaNacimiento, dc.fechaNacimiento);
+            const sexoReal = ask('Sexo (HOMBRE/MUJER)', (datosCuentame.sexo || 'MUJER').toUpperCase(), dc.sexo);
+            const deptoNacReal = ask('Departamento de Nacimiento', (datosCuentame.departamento || 'BOGOTA D.C.').trim(), dc.departamento);
+            const muniNacReal = ask('Municipio de Nacimiento', (datosCuentame.municipio || 'BOGOTA D.C.').trim(), dc.municipio);
             
             // Generar observacion automatica
             const observacion = generarObservacionTicket({
@@ -799,7 +826,7 @@ async function main() {
             }
 
             // Procesar envio/borrador de correo
-            await procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath: singleExcelPath });
+            await procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath: singleExcelPath, payload: payloadPortal });
         } else {
             // Error del Acudiente
             console.log(c.amarillo('\n  â³ Habilitando edicion (clic en Lapiz superior)...'));
@@ -872,23 +899,26 @@ async function main() {
             const mapTiposInversos = { '1': 'TI', '2': 'CC', '3': 'CE', '4': 'PPT', '5': 'PA' };
             console.log(c.cyan('    1. Tarjeta de Identidad\n    2. Cedula de Ciudadania\n    3. Cedula de Extranjeria\n    4. PPT\n    5. Pasaporte'));
             
-            let tipoDocReal = '';
-            while(!mapTiposInversos[tipoDocReal]) tipoDocReal = readline.question(c.cyan('  > Tipo Documento (1-5) [Deja en blanco si es igual]: ')).trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod);
-            
-            const ask = (label, current) => {
-                const res = readline.question(`  > ${label} [${current}]: `).trim().toUpperCase();
+            const dc = payloadPortal?.datosCorrectos || {};
+            let tipoDocReal = payloadPortal ? (String(dc.tipoDoc || '').trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod) || '1') : '';
+            while(!mapTiposInversos[tipoDocReal]) tipoDocReal = readline.question(c.cyan('  > Tipo Documento [Deja en blanco si es igual]: ')).trim() || Object.keys(mapTiposInversos).find(k => mapTiposInversos[k] === datosCuentame.tipoDocCod);
+            const ask = (label, current, overrideVal) => {
+                if (payloadPortal) {
+                    const ov = String(overrideVal || '').trim().toUpperCase();
+                    return ov === '' ? current : ov;
+                }
+                const res = readline.question('  > ' + label + ' [' + current + ']: ').trim().toUpperCase();
                 return res === '' ? current : res;
             };
-
-            const numDocReal = ask('Numero Documento', datosCuentame.numDoc);
-            const pNombreReal = ask('Primer Nombre', datosCuentame.primerNombre);
-            const sNombreReal = ask('Segundo Nombre', datosCuentame.segundoNombre);
-            const pApellidoReal = ask('Primer Apellido', datosCuentame.primerApellido);
-            const sApellidoReal = ask('Segundo Apellido', datosCuentame.segundoApellido);
-            const fechaNacReal = ask('Fecha de Nacimiento (DD/MM/AAAA)', datosCuentame.fechaNacimiento);
-            const sexoReal = ask('Sexo (HOMBRE/MUJER)', (datosCuentame.sexo || 'MUJER').toUpperCase());
-            const deptoNacReal = ask('Departamento de Nacimiento', (datosCuentame.departamento || 'BOGOTA D.C.').trim());
-            const muniNacReal = ask('Municipio de Nacimiento', (datosCuentame.municipio || 'BOGOTA D.C.').trim());
+            const numDocReal = ask('Numero Documento', datosCuentame.numDoc, dc.numDoc);
+            const pNombreReal = ask('Primer Nombre', datosCuentame.primerNombre, dc.primerNombre);
+            const sNombreReal = ask('Segundo Nombre', datosCuentame.segundoNombre, dc.segundoNombre);
+            const pApellidoReal = ask('Primer Apellido', datosCuentame.primerApellido, dc.primerApellido);
+            const sApellidoReal = ask('Segundo Apellido', datosCuentame.segundoApellido, dc.segundoApellido);
+            const fechaNacReal = ask('Fecha de Nacimiento (DD/MM/AAAA)', datosCuentame.fechaNacimiento, dc.fechaNacimiento);
+            const sexoReal = ask('Sexo (HOMBRE/MUJER)', (datosCuentame.sexo || 'MUJER').toUpperCase(), dc.sexo);
+            const deptoNacReal = ask('Departamento de Nacimiento', (datosCuentame.departamento || 'BOGOTA D.C.').trim(), dc.departamento);
+            const muniNacReal = ask('Municipio de Nacimiento', (datosCuentame.municipio || 'BOGOTA D.C.').trim(), dc.municipio);
             
             // Generar observacion automatica
             const observacion = generarObservacionTicket({
@@ -932,7 +962,7 @@ async function main() {
             }
 
             // Procesar envio/borrador de correo
-            await procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath: singleExcelPath });
+            await procesarEnvioCorreoTicket({ ascSeleccionada, numDocReal, excelPath: singleExcelPath, payload: payloadPortal });
         }
     } // Cierra el while(true)
     
