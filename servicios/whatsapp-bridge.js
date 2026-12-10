@@ -167,9 +167,15 @@ class WhatsAppBridge {
                 const cooldownMs = Math.max(1, Number(cfg.cooldownMinutos || 60)) * 60000;
                 const prevTs = this._ultimoAutoReply.get(from) || 0;
                 if (Date.now() - prevTs >= cooldownMs) {
-                    let plantilla = !enHorario
-                        ? (cfg.mensajeFueraHorario || '')
-                        : (esAudio && cfg.mensajeAudio ? cfg.mensajeAudio : (cfg.mensajeEnHorario || ''));
+                    let plantilla = '';
+                    if (!enHorario) {
+                        if (cfg.habilitarFueraHorario !== false) plantilla = cfg.mensajeFueraHorario || '';
+                    } else if (esAudio) {
+                        if (cfg.habilitarAudio !== false && cfg.mensajeAudio) plantilla = cfg.mensajeAudio;
+                        else if (cfg.habilitarEnHorario !== false) plantilla = cfg.mensajeEnHorario || '';
+                    } else {
+                        if (cfg.habilitarEnHorario !== false) plantilla = cfg.mensajeEnHorario || '';
+                    }
 
                     if (plantilla.trim()) {
                         const primerNom = (s) => {
