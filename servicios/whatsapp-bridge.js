@@ -32,6 +32,181 @@ class WhatsAppBridge {
         this.etiquetas = [];
         this.contactos = [];
         this.inicializando = false;
+        this._cacheAutoResp = { ts: 0, cfg: null };
+        this._cacheMadres = { ts: 0, lista: [] };
+        this._ultimoAutoReply = new Map();
+    }
+
+    getJsonRender(rutaApi) {
+        return new Promise((resolve) => {
+            try {
+                const u = new url.URL(`${this.renderApi}${rutaApi}`);
+                const mod = u.protocol === 'https:' ? https : http;
+                const req = mod.get(u, { timeout: 12000 }, (res) => {
+                    let raw = '';
+                    res.on('data', d => raw += d);
+                    res.on('end', () => {
+                        try { resolve(JSON.parse(raw)); } catch (e) { resolve(null); }
+                    });
+                });
+                req.on('error', () => resolve(null));
+                req.on('timeout', () => { req.destroy(); resolve(null); });
+            } catch (e) {
+                resolve(null);
+            }
+        });
+    }
+
+    async obtenerConfigAutoRespuesta() {
+        if (Date.now() - this._cacheAutoResp.ts < 30000 && this._cacheAutoResp.cfg) {
+            return this._cacheAutoResp.cfg;
+        }
+        const r = await this.getJsonRender('/api/admin/whatsapp/autorespuesta');
+        if (r && r.success && r.config) {
+            this._cacheAutoResp = { ts: Date.now(), cfg: r.config };
+            return r.config;
+        }
+        return this._cacheAutoResp.cfg || { habilitado: false };
+    }
+
+    async obtenerMadresEmparejadas() {
+        if (Date.now() - this._cacheMadres.ts < 60000 && this._cacheMadres.lista.length > 0) {
+            return this._cacheMadres.lista;
+        }
+        const r = await this.getJsonRender('/api/admin/whatsapp/estado');
+        if (r && r.success && Array.isArray(r.madresEmparejadas)) {
+            this._cacheMadres = { ts: Date.now(), lista: r.madresEmparejadas };
+            return r.madresEmparejadas;
+        }
+        return this._cacheMadres.lista || [];
+    }
+
+    async transcribirAudioGemini(base64Data, mimeType, apiKey) {
+        if (!base64Data || !apiKey) return '';
+        try {
+            const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    contents: [{
+                        parts: [
+                            { text: 'Transcribe exactamente esta nota de voz en español. Devuelve solo la transcripción literal sin comentarios.' },
+                            { inline_data: { mime_type: (mimeType || 'audio/ogg').split(';')[0], data: base64Data } }
+                        ]
+                    }]
+                })
+            });
+            const j = await resp.json();
+            return String(j?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+        } catch (e) {
+            return '';
+        }
+    }
+
+    async manejarMensajeEntrante(msg) {
+        try {
+            if (!msg || msg.fromMe || msg.isStatus) return;
+            const from = String(msg.from || '');
+            if (!from || from.endsWith('@g.us') || from === 'status@broadcast') return;
+
+            let telRaw = from.replace(/@.*/, '').replace(/\D/g, '');
+            if (from.endsWith('@lid') || telRaw.length < 10) {
+                try {
+                    const contact = await msg.getContact();
+                    if (contact && contact.number) {
+                        telRaw = String(contact.number).replace(/\D/g, '');
+                    }
+                } catch (e) {}
+            }
+            const ult10 = telRaw.slice(-10);
+
+            const [cfg, madres] = await Promise.all([
+                this.obtenerConfigAutoRespuesta(),
+                this.obtenerMadresEmparejadas()
+            ]);
+
+            const madre = madres.find(m => {
+                const m10 = String(m.telefono || '').replace(/\D/g, '').slice(-10);
+                return (m.chatId && m.chatId === from) || (ult10 && m10 && ult10 === m10);
+            }) || null;
+
+            if (cfg.soloMadres !== false && !madre) return;
+
+            const esAudio = Boolean(msg.hasMedia && (msg.type === 'ptt' || msg.type === 'audio'));
+            let transcripcion = '';
+            if (esAudio) {
+                this.log(`🎤 [WhatsApp] Nota de voz recibida de ${madre ? `${madre.nombre} (${madre.jardin})` : telRaw}`);
+                if (cfg.transcribirAudio && cfg.geminiApiKey) {
+                    try {
+                        const media = await msg.downloadMedia();
+                        if (media && media.data) {
+                            transcripcion = await this.transcribirAudioGemini(media.data, media.mimetype, cfg.geminiApiKey);
+                            if (transcripcion) this.log(`📝 [Audio Transcrito]: "${transcripcion}"`);
+                        }
+                    } catch (e) {}
+                }
+            } else {
+                this.log(`📩 [WhatsApp] Mensaje de ${madre ? `${madre.nombre} (${madre.jardin})` : telRaw}: ${(msg.body || '').slice(0, 80)}`);
+            }
+
+            // Verificar horario de oficina (hora local del PC en Colombia)
+            const ahora = new Date();
+            const dia = ahora.getDay(); // 0=Dom .. 6=Sab
+            const diasLab = Array.isArray(cfg.diasLaborales) ? cfg.diasLaborales : [1, 2, 3, 4, 5];
+            const minActual = ahora.getHours() * 60 + ahora.getMinutes();
+            const parseMin = (hhmm, def) => {
+                const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+                return m ? (parseInt(m[1], 10) * 60 + parseInt(m[2], 10)) : def;
+            };
+            const minIni = parseMin(cfg.horaInicio, 8 * 60);
+            const minFin = parseMin(cfg.horaFin, 17 * 60);
+            const enHorario = diasLab.includes(dia) && minActual >= minIni && minActual <= minFin;
+
+            let autoRespondido = false;
+            if (cfg.habilitado) {
+                const cooldownMs = Math.max(1, Number(cfg.cooldownMinutos || 60)) * 60000;
+                const prevTs = this._ultimoAutoReply.get(from) || 0;
+                if (Date.now() - prevTs >= cooldownMs) {
+                    let plantilla = !enHorario
+                        ? (cfg.mensajeFueraHorario || '')
+                        : (esAudio && cfg.mensajeAudio ? cfg.mensajeAudio : (cfg.mensajeEnHorario || ''));
+
+                    if (plantilla.trim()) {
+                        const primerNom = (s) => {
+                            const w = String(s || '').trim().split(/\s+/)[0] || '';
+                            return w ? (w[0].toUpperCase() + w.slice(1).toLowerCase()) : '';
+                        };
+                        const nomCompleto = madre ? madre.nombre : (msg._data?.notifyName || telRaw);
+                        const nomCorto = (madre && madre.apodo) ? madre.apodo : primerNom(nomCompleto);
+                        const textoFinal = plantilla
+                            .replace(/\/nombrecompleto\b/gi, nomCompleto || '')
+                            .replace(/\/nombre\b/gi, nomCorto || '')
+                            .replace(/\/jardin\b/gi, madre?.jardin || '')
+                            .replace(/\/asociacion\b/gi, madre?.asociacion || '')
+                            .replace(/\/transcripcion\b/gi, transcripcion || '');
+
+                        await this.client.sendMessage(from, textoFinal);
+                        this._ultimoAutoReply.set(from, Date.now());
+                        autoRespondido = true;
+                        this.log(`🤖 [Auto-Respuesta ${enHorario ? 'En Horario' : 'Fuera de Oficina'}] enviada a ${nomCorto || telRaw}`);
+                    }
+                }
+            }
+
+            await this.postRender('/api/admin/whatsapp/mensaje-entrante', {
+                telefono: telRaw,
+                madre: madre ? madre.nombre : '',
+                jardin: madre ? madre.jardin : '',
+                asociacion: madre ? madre.asociacion : '',
+                tipo: esAudio ? 'audio' : (msg.type || 'chat'),
+                texto: esAudio ? '🎤 Nota de voz' : String(msg.body || '').slice(0, 300),
+                transcripcion,
+                autoRespondido,
+                enHorario
+            });
+        } catch (e) {
+            this.log('⚠️ [WhatsApp] Error procesando mensaje entrante:', e.message);
+        }
     }
 
     postRender(rutaApi, payloadObj) {
@@ -180,6 +355,10 @@ class WhatsAppBridge {
             this.info = null;
             this.log('🔌 [WhatsApp] Desconectado:', reason);
             await this.publicarEstado({ mensaje: `Desconectado (${reason || 'sesión cerrada'}).` });
+        });
+
+        this.client.on('message', (msg) => {
+            this.manejarMensajeEntrante(msg);
         });
 
         try {
