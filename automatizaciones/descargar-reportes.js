@@ -977,6 +977,43 @@ async function main() {
       const { consolidarBaseDatos } = require('../servicios/bd-beneficiarios');
       consolidarBaseDatos();
 
+      // Sincronizar direcciones actualizadas de UDS desde reportes de Talento Humano hacia app-cuentame
+      try {
+          const thBaseDir = path.join(__dirname, '..', 'reportes', 'talento_humano');
+          const portalThPath = path.join(__dirname, '..', '..', 'app-cuentame', 'direcciones_talento_humano.json');
+          if (fs.existsSync(thBaseDir) && fs.existsSync(path.dirname(portalThPath))) {
+              const XLSX_TH = require('xlsx');
+              let mapaTh = {};
+              try { if (fs.existsSync(portalThPath)) mapaTh = JSON.parse(fs.readFileSync(portalThPath, 'utf8')) || {}; } catch (e) {}
+              for (const d of fs.readdirSync(thBaseDir)) {
+                  const sub = path.join(thBaseDir, d);
+                  if (!fs.statSync(sub).isDirectory()) continue;
+                  for (const f of fs.readdirSync(sub).filter(x => x.endsWith('.xlsx'))) {
+                      const wb = XLSX_TH.readFile(path.join(sub, f));
+                      for (const s of wb.SheetNames) {
+                          const rows = XLSX_TH.utils.sheet_to_json(wb.Sheets[s], { defval: '' });
+                          for (const r of rows) {
+                              const cargo = String(r['Cargo'] || '').toUpperCase();
+                              const estado = String(r['Estado de vinculación'] || r['Estado de vinculacion'] || '').toUpperCase();
+                              const cod = String(r['Código UDS'] || r['Codigo UDS'] || '').trim();
+                              const dir = String(r['Dirección de Residencia'] || r['Direccion de Residencia'] || '').trim();
+                              const nom = String(r['Nombre UDS'] || '').trim();
+                              if (cod && dir && (!cargo || cargo.includes('MADRE')) && (!estado || estado.includes('ACTIVO'))) {
+                                  mapaTh[cod] = {
+                                      direccion: dir,
+                                      nombreUds: nom,
+                                      madre: [r['Primer Nombre'], r['Segundo Nombre'], r['Primer Apellido'], r['Segundo Apellido']].filter(Boolean).join(' ').trim()
+                                  };
+                              }
+                          }
+                      }
+                  }
+              }
+              fs.writeFileSync(portalThPath, JSON.stringify(mapaTh, null, 2), 'utf8');
+              console.log(c.verde(`  📍 Direcciones de Talento Humano sincronizadas (${Object.keys(mapaTh).length} UDS).`));
+          }
+      } catch (eTh) {}
+
       console.log(c.verde('  ✨ Base de Datos Master actualizada y alineada con el Portal Web!'));
 
       // Si es PAQUETE COMPLETO (Opción 8), Pantallazos por separado (9/10) o se solicitó explícitamente con pantallazos:
