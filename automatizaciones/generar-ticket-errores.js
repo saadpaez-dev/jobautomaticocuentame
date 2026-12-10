@@ -53,6 +53,25 @@ async function convertirImagenOConplanarPdf(rutaInput, rutaSalidaPdf) {
     return rutaInput;
 }
 
+
+async function reportarComparativaPortal(payloadPortal, info) {
+    if (!payloadPortal || !payloadPortal.soloComparar) return;
+    const renderUrl = (process.env.RENDER_URL || 'https://portal-cuentame.onrender.com').replace(/\/$/, '');
+    try {
+        await fetch(renderUrl + '/api/admin/ticket-comparativa/resultado', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                cmdId: payloadPortal.comandoId || '',
+                ...info
+            })
+        });
+        console.log(c.verde('  🌐 Comparativa enviada al Portal Web correctamente.'));
+    } catch (e) {
+        console.log(c.amarillo('  ⚠️ No se pudo enviar comparativa al Portal: ' + e.message));
+    }
+}
+
 function normalizarTexto(str) {
     if (!str) return '';
     return str.toString()
@@ -751,6 +770,10 @@ async function main() {
             if (!frame) frame = page;
 
             const datosCuentame = await extraerDatosPersonaDeFormulario(frame);
+            if (payloadPortal && payloadPortal.soloComparar) {
+                await reportarComparativaPortal(payloadPortal, { success: true, tipoError: '1', datosCuentame });
+                continue;
+            }
             
             console.log(c.verde('  âœ… Datos extraidos de Cuentame:'));
             console.log(c.gris(`     - Nombre: ${datosCuentame.primerNombre} ${datosCuentame.segundoNombre} ${datosCuentame.primerApellido} ${datosCuentame.segundoApellido}`));
@@ -887,6 +910,10 @@ async function main() {
             console.log(c.amarillo('  â³ Extrayendo datos del Acudiente de Cuentame...'));
             
             const datosCuentame = await extraerDatosPersonaDeFormulario(frame, true);
+            if (payloadPortal && payloadPortal.soloComparar) {
+                await reportarComparativaPortal(payloadPortal, { success: true, tipoError: '2', datosCuentame });
+                continue;
+            }
             
             console.log(c.verde('  âœ… Datos extraidos del Acudiente en Cuentame:'));
             console.log(c.gris(`     - Nombre: ${datosCuentame.primerNombre} ${datosCuentame.segundoNombre} ${datosCuentame.primerApellido} ${datosCuentame.segundoApellido}`));
