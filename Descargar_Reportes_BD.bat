@@ -17,5 +17,6 @@ if errorlevel 1 (
     echo ====================================================================
     echo    Actualizacion completada exitosamente.
     echo ====================================================================
-    pause
+    timeout /t 2 /nobreak >nul
+    exit /b 0
 )
