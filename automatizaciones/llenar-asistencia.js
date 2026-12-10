@@ -1653,19 +1653,28 @@ async function ejecutarFase3(asociaciones, mesAtencion) {
     const radicadoObjetivo = (process.env.RADICADO_OBJETIVO || '').trim();
     let poolRams = listaRams;
 
+    const esRamPendiente = (data) => !['SINCRONIZADO', 'CANCELADO', 'OMITIDO'].includes((data && data.estado) || '');
+
     if (radicadoObjetivo && radicadoObjetivo !== 'null' && radicadoObjetivo !== 'TODOS') {
         console.log(c.cyan(`\n  🎯 Radicado objetivo solicitado: ${radicadoObjetivo}`));
-        const encontrados = listaRams.filter(r => 
-            (r.data.radicado || '').trim().toUpperCase() === radicadoObjetivo.toUpperCase() ||
-            (r.filename || '').toUpperCase().includes(radicadoObjetivo.toUpperCase()) ||
-            (r.data.codigoUds || '').toString().trim() === radicadoObjetivo ||
-            (r.data.codigoUds && radicadoObjetivo.includes(String(r.data.codigoUds).slice(-4)))
-        );
+        const qObj = radicadoObjetivo.toUpperCase();
+        const esRadicadoEspecifico = qObj.startsWith('RAM-');
+        const encontrados = listaRams.filter(r => {
+            const rad = (r.data.radicado || '').trim().toUpperCase();
+            const fn = (r.filename || '').toUpperCase();
+            if (esRadicadoEspecifico) {
+                return rad === qObj || fn.includes(qObj);
+            }
+            return rad === qObj ||
+                fn.includes(qObj) ||
+                (r.data.codigoUds || '').toString().trim() === radicadoObjetivo ||
+                (r.data.codigoUds && radicadoObjetivo.includes(String(r.data.codigoUds).slice(-4)));
+        });
         if (encontrados.length > 0) {
             poolRams = encontrados;
         } else {
             console.log(c.amarillo(`  ⚠️ No se encontró coincidencia directa para "${radicadoObjetivo}". Filtrando pendientes...`));
-            poolRams = listaRams.filter(r => r.data.estado !== 'SINCRONIZADO');
+            poolRams = listaRams.filter(r => esRamPendiente(r.data));
         }
     } else if (mesAtencion) {
         const ramsDelMes = listaRams.filter(r => (r.data.mes || '').toUpperCase() === (mesAtencion || '').toUpperCase());
@@ -1676,7 +1685,11 @@ async function ejecutarFase3(asociaciones, mesAtencion) {
     console.log(c.gris('  --------------------------------------------------------------------------------'));
     poolRams.forEach((r, idx) => {
         const d = r.data;
-        const estadoTag = d.estado === 'SINCRONIZADO' ? c.verde('✅ SINCRONIZADO') : c.amarillo('⏳ PENDIENTE');
+        const estadoTag = d.estado === 'SINCRONIZADO'
+            ? c.verde('✅ SINCRONIZADO')
+            : (d.estado === 'CANCELADO' || d.estado === 'OMITIDO'
+                ? c.gris(`🚫 ${d.estado}`)
+                : c.amarillo('⏳ PENDIENTE'));
         const numFaltas = (d.resumen && d.resumen.totalInasistencias !== undefined) ? d.resumen.totalInasistencias : (d.inasistencias ? d.inasistencias.length : 0);
         const ninosFaltas = (d.inasistencias && d.inasistencias.length) || 0;
         console.log(`  ${idx + 1}. [${d.asociacion || r.asocSubdir}] UDS: ${d.jardin} (${d.codigoUds})`);
@@ -1691,12 +1704,16 @@ async function ejecutarFase3(asociaciones, mesAtencion) {
     if (process.env.MODO_RAM_DIRECTO === 'FASE3' || process.argv.includes('--cola')) {
         if (radicadoObjetivo && radicadoObjetivo !== 'null' && radicadoObjetivo !== 'TODOS') {
             console.log(c.verde(`\n  ⚡ Modo automatizado: Procesando radicado objetivo ${radicadoObjetivo}...`));
-            seleccionados = poolRams;
+            seleccionados = poolRams.filter(r => !['CANCELADO', 'OMITIDO'].includes((r.data && r.data.estado) || ''));
+            if (seleccionados.length === 0) {
+                console.log(c.amarillo(`\n  ⏭️ La orden ${radicadoObjetivo} está cancelada u omitida. No se ejecutará.`));
+                return;
+            }
         } else {
             console.log(c.verde(`\n  ⚡ Modo automatizado: Procesando todos los RAMs pendientes...`));
-            seleccionados = poolRams.filter(r => r.data.estado !== 'SINCRONIZADO');
+            seleccionados = poolRams.filter(r => esRamPendiente(r.data));
             if (seleccionados.length === 0) {
-                console.log(c.verde('\n  ✅ Todos los RAMs encontrados ya están sincronizados. No hay pendientes.'));
+                console.log(c.verde('\n  ✅ Todos los RAMs encontrados ya están sincronizados o fueron omitidos. No hay pendientes.'));
                 return;
             }
         }
@@ -1709,7 +1726,7 @@ async function ejecutarFase3(asociaciones, mesAtencion) {
         if (resp === '0' || !resp) return;
 
         if (resp === 'T') {
-            seleccionados = poolRams.filter(r => r.data.estado !== 'SINCRONIZADO');
+            seleccionados = poolRams.filter(r => esRamPendiente(r.data));
             if (seleccionados.length === 0) {
                 console.log(c.verde('\n  ✅ Todos los RAMs encontrados ya se encuentran SINCRONIZADOS.'));
                 const forzar = readline.keyInYNStrict(c.amarillo('  ¿Deseas forzar la resincronización de todos? '));
