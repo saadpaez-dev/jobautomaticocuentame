@@ -21,7 +21,9 @@ const fs = require('fs');
 const { spawn } = require('child_process');
 const path = require('path');
 const url = require('url');
+require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
 const WhatsAppBridge = require('./whatsapp-bridge');
+const { escanearTicketsMIS } = require('./gmail-reader');
 
 const PUERTO = 3939;
 const HOST = '127.0.0.1';
@@ -519,6 +521,15 @@ async function despacharComando(cmd) {
             const rEnv = await waBridge.enviarMensaje(cmd.payload || {});
             const msgRes = `Enviados: ${rEnv.enviados}` + (rEnv.fallidos.length ? ` | Fallidos: ${rEnv.fallidos.length}` : '');
             await marcarComandoEnNube(cmd.id, rEnv.enviados > 0 ? 'COMPLETADO' : 'ERROR', msgRes);
+        } else if (accion === 'ESCANEAR_TICKETS_MIS') {
+            log('info', '📬 [Tickets MIS] Escaneando Gmail (Notificaciones.Mis@icbf.gov.co)...');
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Escaneando correo en busca de tickets MIS...');
+            const dias = Number(cmd.payload?.dias || 45);
+            const max = Number(cmd.payload?.max || 30);
+            const tickets = await escanearTicketsMIS(process.env.GMAIL_USER, process.env.GMAIL_APP_PASSWORD, { dias, max });
+            await waBridge.postRender('/api/admin/tickets-mis/sync', { tickets });
+            log('ok', `📬 [Tickets MIS] ${tickets.length} correo(s) sincronizados con el portal.`);
+            await marcarComandoEnNube(cmd.id, 'COMPLETADO', `Se sincronizaron ${tickets.length} correo(s) de tickets MIS.`);
         } else {
             log('warn', `Acción desconocida recibida: ${accion}`);
         }
@@ -949,4 +960,20 @@ server.listen(PUERTO, HOST, () => {
     };
     setTimeout(sincronizarBackupWA, 5000);
     setInterval(sincronizarBackupWA, 60000);
+
+    // Escaneo automático de Tickets MIS en Gmail (al iniciar y cada 30 minutos)
+    const escaneoAutoTicketsMIS = async () => {
+        try {
+            if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) return;
+            const tickets = await escanearTicketsMIS(process.env.GMAIL_USER, process.env.GMAIL_APP_PASSWORD, { dias: 45, max: 30 });
+            if (tickets.length > 0) {
+                await waBridge.postRender('/api/admin/tickets-mis/sync', { tickets });
+                log('ok', `📬 [Auto-Scan MIS] ${tickets.length} ticket(s) sincronizados desde Gmail.`);
+            }
+        } catch (e) {
+            // Silencioso en auto-scan
+        }
+    };
+    setTimeout(escaneoAutoTicketsMIS, 15000);
+    setInterval(escaneoAutoTicketsMIS, 30 * 60 * 1000);
 });

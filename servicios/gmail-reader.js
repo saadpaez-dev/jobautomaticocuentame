@@ -258,4 +258,126 @@ async function obtenerContrasenaTemporal(gmailUser, appPassword, fechaInicio) {
   return readline.question('\n  > Ingresa manualmente la contraseña temporal recibida por correo: ').trim();
 }
 
-module.exports = { obtenerCodigo2FA, limpiarBuzon2FA, obtenerContrasenaTemporal };
+function decodificarQuotedPrintable(str) {
+  if (!str) return '';
+  const sinSoftBreaks = str.replace(/=\r?\n/g, '');
+  const bytes = [];
+  for (let i = 0; i < sinSoftBreaks.length; i++) {
+    if (sinSoftBreaks[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(sinSoftBreaks.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(sinSoftBreaks.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(sinSoftBreaks.charCodeAt(i) & 0xff);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function mapearAsociacionDesdeEAS(eas = '') {
+  const up = String(eas || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (up.includes('BRISAS') && up.includes('BUENAVISTA')) return 'BRISAS DE BUENAVISTA';
+  if (up.includes('BUENAVISTA')) return 'BUENAVISTA';
+  if (up.includes('BARRIO') && up.includes('UNIDO')) return 'BARRIOS UNIDOS';
+  if (up.includes('CANAIMA')) return 'CANAIMA';
+  if (up.includes('DELICIAS')) return 'DELICIAS DEL CARMEN';
+  if (up.includes('PROGRESO')) return 'PROGRESO INFANTIL';
+  if (up.includes('VERBENAL')) return 'VERBENAL Y REFUGIO';
+  return eas ? String(eas).trim() : '';
+}
+
+/**
+ * Escanea el buzón de Gmail buscando notificaciones de tickets MIS
+ * enviadas por Notificaciones.Mis@icbf.gov.co.
+ */
+async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
+  const cleanPass = (appPassword || '').replace(/\s+/g, '').replace(/["']/g, '');
+  if (!gmailUser || !cleanPass) {
+    throw new Error('Credenciales de Gmail no configuradas en .env (GMAIL_USER / GMAIL_APP_PASSWORD).');
+  }
+  const dias = Number(opciones.dias || 45);
+  const max = Number(opciones.max || 30);
+  const since = new Date(Date.now() - dias * 24 * 60 * 60 * 1000);
+
+  const c = new ImapFlow({
+    host: 'imap.gmail.com', port: 993, secure: true,
+    auth: { user: gmailUser, pass: cleanPass },
+    logger: false
+  });
+
+  const resultados = [];
+  try {
+    await c.connect();
+    const lock = await c.getMailboxLock('INBOX');
+    try {
+      const uids = await c.search({ from: 'Notificaciones.Mis@icbf.gov.co', since }, { uid: true });
+      const recientes = (uids || []).slice(-max);
+      if (recientes.length === 0) return [];
+
+      for await (const msg of c.fetch(recientes, { envelope: true, source: true, uid: true }, { uid: true })) {
+        const asunto = (msg.envelope && msg.envelope.subject) ? String(msg.envelope.subject) : '';
+        const fechaCorreo = (msg.envelope && msg.envelope.date) ? new Date(msg.envelope.date).toISOString() : new Date().toISOString();
+        const raw = msg.source ? msg.source.toString('utf8') : '';
+
+        // Extraer cuerpo HTML/texto (soporta quoted-printable y base64)
+        let cuerpo = raw;
+        const bodyIdx = raw.search(/\r?\n\r?\n/);
+        if (bodyIdx >= 0) cuerpo = raw.slice(bodyIdx + 2);
+        if (/Content-Transfer-Encoding:\s*quoted-printable/i.test(raw)) {
+          cuerpo = decodificarQuotedPrintable(cuerpo);
+        } else if (/Content-Transfer-Encoding:\s*base64/i.test(raw)) {
+          const b64 = cuerpo.replace(/[^A-Za-z0-9+/=]/g, '');
+          try { cuerpo = Buffer.from(b64, 'base64').toString('utf8'); } catch (_) {}
+        }
+
+        const textoLimpio = cuerpo
+          .replace(/<img[^>]*>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&aacute;/gi, 'á').replace(/&eacute;/gi, 'é').replace(/&iacute;/gi, 'í').replace(/&oacute;/gi, 'ó').replace(/&uacute;/gi, 'ú')
+          .replace(/&Aacute;/gi, 'Á').replace(/&Eacute;/gi, 'É').replace(/&Iacute;/gi, 'Í').replace(/&Oacute;/gi, 'Ó').replace(/&Uacute;/gi, 'Ú')
+          .replace(/&ntilde;/gi, 'ñ').replace(/&Ntilde;/gi, 'Ñ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        const mTicket = asunto.match(/(?:Solicitud|ticket)\s*(?:#|N[°o]?\.?)?\s*(\d{5,8})/i)
+          || textoLimpio.match(/(?:ticket\s*No\.?|Solicitud\s*N[°o]?)\s*(\d{5,8})/i);
+        const ticketNumero = mTicket ? mTicket[1] : '';
+        if (!ticketNumero) continue;
+
+        const esSolucionado = /solucionado|resuelta|cierre/i.test(asunto) || /fue resuelta por/i.test(textoLimpio);
+        const mTipo = textoLimpio.match(/atender tu solicitud\s*:\s*(.+?)\s+en la cual/i);
+        const mNit = textoLimpio.match(/Nit:\s*(\d+)/i);
+        const mEas = textoLimpio.match(/Nombre del EAS que requiere el ajuste:\s*(.+?)\s+(?:N[uú]mero de Contrato|Contrato)/i);
+        const mContrato = textoLimpio.match(/N[uú]mero de Contrato:\s*(\d+)/i);
+        const mSol = textoLimpio.match(/Soluci[oó]n N[°o]?\s*2\s+(.+?)(?:Por favor|¡\s*Gracias|NOTA DE CONFIDENCIALIDAD|$)/i)
+          || textoLimpio.match(/Soluci[oó]n N[°o]?\s*1\s+(.+?)(?:¡\s*Gracias|NOTA DE CONFIDENCIALIDAD|$)/i)
+          || textoLimpio.match(/Soluci[oó]n:\s*(.+?)(?:Tu opini[oó]n|¡\s*Gracias|NOTA DE CONFIDENCIALIDAD|$)/i);
+
+        const eas = mEas ? mEas[1].trim() : '';
+        resultados.push({
+          uid: msg.uid,
+          ticketNumero,
+          estado: esSolucionado ? 'SOLUCIONADO' : 'CREADO',
+          asunto: asunto.trim(),
+          fechaCorreo,
+          tipoSolicitud: mTipo ? mTipo[1].trim() : (esSolucionado ? 'Cierre / Solución Ticket MIS' : 'Solicitud MIS'),
+          nit: mNit ? mNit[1].trim() : '',
+          eas,
+          asociacion: mapearAsociacionDesdeEAS(eas),
+          contrato: mContrato ? mContrato[1].trim() : '',
+          solucion: mSol ? mSol[1].trim().slice(0, 600) : '',
+          extracto: textoLimpio.slice(0, 500)
+        });
+      }
+    } finally {
+      lock.release();
+    }
+  } finally {
+    try { await c.logout(); } catch (_) {}
+  }
+
+  return resultados.sort((a, b) => new Date(b.fechaCorreo) - new Date(a.fechaCorreo));
+}
+
+module.exports = { obtenerCodigo2FA, limpiarBuzon2FA, obtenerContrasenaTemporal, escanearTicketsMIS };
