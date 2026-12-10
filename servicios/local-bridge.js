@@ -522,14 +522,16 @@ async function despacharComando(cmd) {
             const msgRes = `Enviados: ${rEnv.enviados}` + (rEnv.fallidos.length ? ` | Fallidos: ${rEnv.fallidos.length}` : '');
             await marcarComandoEnNube(cmd.id, rEnv.enviados > 0 ? 'COMPLETADO' : 'ERROR', msgRes);
         } else if (accion === 'ESCANEAR_TICKETS_MIS') {
-            log('info', '📬 [Tickets MIS] Escaneando Gmail (Notificaciones.Mis@icbf.gov.co)...');
-            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Escaneando correo en busca de tickets MIS...');
+            log('info', '📬 [Tickets MIS] Escaneando correos nuevos en Gmail (Notificaciones.Mis@icbf.gov.co)...');
+            await marcarComandoEnNube(cmd.id, 'EN_PROCESO', 'Escaneando correos nuevos de tickets MIS...');
             const dias = Number(cmd.payload?.dias || 45);
             const max = Number(cmd.payload?.max || 30);
-            const tickets = await escanearTicketsMIS(process.env.GMAIL_USER, process.env.GMAIL_APP_PASSWORD, { dias, max });
-            await waBridge.postRender('/api/admin/tickets-mis/sync', { tickets });
-            log('ok', `📬 [Tickets MIS] ${tickets.length} correo(s) sincronizados con el portal.`);
-            await marcarComandoEnNube(cmd.id, 'COMPLETADO', `Se sincronizaron ${tickets.length} correo(s) de tickets MIS.`);
+            const nuevos = await ejecutarEscaneoTicketsMISUnico(dias, max);
+            const msgRes = nuevos.length > 0
+                ? `Se sincronizaron ${nuevos.length} correo(s) nuevo(s) de tickets MIS.`
+                : 'Sin correos nuevos (todos los tickets ya estaban escaneados).';
+            log('ok', `📬 [Tickets MIS] ${msgRes}`);
+            await marcarComandoEnNube(cmd.id, 'COMPLETADO', msgRes);
         } else {
             log('warn', `Acción desconocida recibida: ${accion}`);
         }
@@ -961,19 +963,48 @@ server.listen(PUERTO, HOST, () => {
     setTimeout(sincronizarBackupWA, 5000);
     setInterval(sincronizarBackupWA, 60000);
 
-    // Escaneo automático de Tickets MIS en Gmail (al iniciar y cada 30 minutos)
-    const escaneoAutoTicketsMIS = async () => {
+    // Escaneo único de Tickets MIS al iniciar el agente (sin bucle continuo), ignorando UIDs ya procesados
+    const ticketsMisCachePath = path.join(__dirname, '..', 'tickets_mis_escaneados.json');
+    global.ejecutarEscaneoTicketsMISUnico = async (dias = 45, max = 30) => {
+        if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) return [];
+        let uidsEscaneados = [];
         try {
-            if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) return;
-            const tickets = await escanearTicketsMIS(process.env.GMAIL_USER, process.env.GMAIL_APP_PASSWORD, { dias: 45, max: 30 });
-            if (tickets.length > 0) {
-                await waBridge.postRender('/api/admin/tickets-mis/sync', { tickets });
-                log('ok', `📬 [Auto-Scan MIS] ${tickets.length} ticket(s) sincronizados desde Gmail.`);
+            if (fs.existsSync(ticketsMisCachePath)) {
+                const raw = JSON.parse(fs.readFileSync(ticketsMisCachePath, 'utf8'));
+                if (Array.isArray(raw?.uids)) uidsEscaneados = raw.uids.map(Number);
+            }
+        } catch (_) {}
+
+        const nuevos = await escanearTicketsMIS(process.env.GMAIL_USER, process.env.GMAIL_APP_PASSWORD, {
+            dias,
+            max,
+            uidsIgnorar: uidsEscaneados
+        });
+
+        if (nuevos.length > 0) {
+            await waBridge.postRender('/api/admin/tickets-mis/sync', { tickets: nuevos });
+            const setUids = new Set(uidsEscaneados);
+            nuevos.forEach(t => { if (t.uid) setUids.add(Number(t.uid)); });
+            try {
+                fs.writeFileSync(ticketsMisCachePath, JSON.stringify({
+                    actualizado: new Date().toISOString(),
+                    uids: Array.from(setUids).slice(-500)
+                }, null, 2), 'utf8');
+            } catch (_) {}
+        }
+        return nuevos;
+    };
+
+    setTimeout(async () => {
+        try {
+            const nuevos = await global.ejecutarEscaneoTicketsMISUnico(45, 30);
+            if (nuevos.length > 0) {
+                log('ok', `📬 [Inicio MIS] ${nuevos.length} ticket(s) nuevo(s) sincronizados desde Gmail.`);
+            } else {
+                log('info', '📬 [Inicio MIS] Sin tickets nuevos en Gmail (ya escaneados previamente).');
             }
         } catch (e) {
-            // Silencioso en auto-scan
+            // Silencioso si falla IMAP al iniciar
         }
-    };
-    setTimeout(escaneoAutoTicketsMIS, 15000);
-    setInterval(escaneoAutoTicketsMIS, 30 * 60 * 1000);
+    }, 15000);
 });

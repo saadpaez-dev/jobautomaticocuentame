@@ -296,6 +296,7 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
   }
   const dias = Number(opciones.dias || 45);
   const max = Number(opciones.max || 30);
+  const ignorarSet = new Set(Array.isArray(opciones.uidsIgnorar) ? opciones.uidsIgnorar.map(Number) : []);
   const since = new Date(Date.now() - dias * 24 * 60 * 60 * 1000);
 
   const c = new ImapFlow({
@@ -310,7 +311,7 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
     const lock = await c.getMailboxLock('INBOX');
     try {
       const uids = await c.search({ from: 'Notificaciones.Mis@icbf.gov.co', since }, { uid: true });
-      const recientes = (uids || []).slice(-max);
+      const recientes = (uids || []).slice(-max).filter(uid => !ignorarSet.has(Number(uid)));
       if (recientes.length === 0) return [];
 
       for await (const msg of c.fetch(recientes, { envelope: true, source: true, uid: true }, { uid: true })) {
