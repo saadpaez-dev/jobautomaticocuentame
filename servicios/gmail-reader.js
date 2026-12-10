@@ -310,8 +310,10 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
     await c.connect();
     const lock = await c.getMailboxLock('INBOX');
     try {
-      const uids = await c.search({ from: 'Notificaciones.Mis@icbf.gov.co', since }, { uid: true });
-      const recientes = (uids || []).slice(-max).filter(uid => !ignorarSet.has(Number(uid)));
+      const uids1 = await c.search({ from: 'Notificaciones.Mis@icbf.gov.co', since }, { uid: true });
+      const uids2 = await c.search({ from: 'mis2.aplicaciones2@icbf.gov.co', since }, { uid: true });
+      const uids = [...new Set([...(uids1 || []), ...(uids2 || [])])].sort((a, b) => a - b);
+      const recientes = uids.slice(-max).filter(uid => !ignorarSet.has(Number(uid)));
       if (recientes.length === 0) return [];
 
       for await (const msg of c.fetch(recientes, { envelope: true, source: true, uid: true }, { uid: true })) {
@@ -341,13 +343,14 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
           .replace(/\s+/g, ' ')
           .trim();
 
-        const mTicket = asunto.match(/(?:Solicitud|ticket)\s*(?:#|N[°o]?\.?)?\s*(\d{5,8})/i)
-          || textoLimpio.match(/(?:ticket\s*No\.?|Solicitud\s*N[°o]?)\s*(\d{5,8})/i);
+        const mTicket = asunto.match(/(?:Solicitud|ticket)\s*(?:#|N[°o]?\.?)?\s*\[?\s*(\d{5,8})\s*\]?/i)
+          || textoLimpio.match(/(?:ticket\s*(?:No\.?|N[°o]?\.?|N\.°)|Solicitud\s*N[°o]?)\s*\[?\s*(\d{5,8})\s*\]?/i);
         const ticketNumero = mTicket ? mTicket[1] : '';
         if (!ticketNumero) continue;
 
         const esSolucionado = /solucionado|resuelta|cierre/i.test(asunto) || /fue resuelta por/i.test(textoLimpio);
         const mTipo = textoLimpio.match(/atender tu solicitud\s*:\s*(.+?)\s+en la cual/i);
+        const tipoDesdeAsunto = asunto.replace(/^RE:\s*/i, '').trim();
         const mNit = textoLimpio.match(/Nit:\s*(\d+)/i);
         const mEas = textoLimpio.match(/Nombre del EAS que requiere el ajuste:\s*(.+?)\s+(?:N[uú]mero de Contrato|Contrato)/i);
         const mContrato = textoLimpio.match(/N[uú]mero de Contrato:\s*(\d+)/i);
@@ -362,7 +365,7 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
           estado: esSolucionado ? 'SOLUCIONADO' : 'CREADO',
           asunto: asunto.trim(),
           fechaCorreo,
-          tipoSolicitud: mTipo ? mTipo[1].trim() : (esSolucionado ? 'Cierre / Solución Ticket MIS' : 'Solicitud MIS'),
+          tipoSolicitud: mTipo ? mTipo[1].trim() : (esSolucionado ? 'Cierre / Solución Ticket MIS' : (tipoDesdeAsunto || 'Solicitud MIS')),
           nit: mNit ? mNit[1].trim() : '',
           eas,
           asociacion: mapearAsociacionDesdeEAS(eas),
