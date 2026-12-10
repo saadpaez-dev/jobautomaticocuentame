@@ -914,4 +914,39 @@ server.listen(PUERTO, HOST, () => {
             waBridge.iniciar().catch(() => {});
         }, 2000);
     }
+
+    // Respaldo y restauración automática de apodos y auto-respuesta WhatsApp (Render efímero)
+    const waBackupPath = path.join(ROOT, 'logs', 'wa_config_backup.json');
+    const sincronizarBackupWA = async () => {
+        try {
+            const [rEst, rAr] = await Promise.all([
+                waBridge.getJsonRender('/api/admin/whatsapp/estado'),
+                waBridge.getJsonRender('/api/admin/whatsapp/autorespuesta')
+            ]);
+            let localBk = { apodos: {}, autorespuesta: null };
+            try { if (fs.existsSync(waBackupPath)) localBk = JSON.parse(fs.readFileSync(waBackupPath, 'utf8')) || localBk; } catch (e) {}
+
+            if (rEst && rEst.success && Array.isArray(rEst.madresEmparejadas)) {
+                const remApodos = {};
+                rEst.madresEmparejadas.forEach(m => { if (m.apodo) remApodos[m.cedula] = m.apodo; });
+                if (Object.keys(remApodos).length > 0) {
+                    localBk.apodos = { ...localBk.apodos, ...remApodos };
+                } else if (Object.keys(localBk.apodos || {}).length > 0) {
+                    await waBridge.postRender('/api/admin/whatsapp/restaurar-apodos', { apodos: localBk.apodos });
+                    log('ok', `♻️ [WhatsApp] Apodos restaurados automáticamente (${Object.keys(localBk.apodos).length}).`);
+                }
+            }
+            if (rAr && rAr.success && rAr.config) {
+                if (rAr.config.actualizado) {
+                    localBk.autorespuesta = rAr.config;
+                } else if (localBk.autorespuesta && localBk.autorespuesta.actualizado) {
+                    await waBridge.postRender('/api/admin/whatsapp/autorespuesta', localBk.autorespuesta);
+                    log('ok', '♻️ [WhatsApp] Configuración de auto-respuesta restaurada automáticamente.');
+                }
+            }
+            fs.writeFileSync(waBackupPath, JSON.stringify(localBk, null, 2), 'utf8');
+        } catch (e) {}
+    };
+    setTimeout(sincronizarBackupWA, 5000);
+    setInterval(sincronizarBackupWA, 60000);
 });
