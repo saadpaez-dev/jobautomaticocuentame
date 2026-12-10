@@ -289,13 +289,15 @@ class WhatsAppBridge {
     }
 
     async iniciar() {
-        if (this.inicializando) return;
+        if (this.inicializando && (Date.now() - (this._inicioTs || 0) < 60000)) return;
         if (this.client && this.estado === 'CONECTADO') {
             await this.sincronizarContactosYEtiquetas();
             return;
         }
 
         this.inicializando = true;
+        this._inicioTs = Date.now();
+        if (this._authWatchdog) { clearTimeout(this._authWatchdog); this._authWatchdog = null; }
         this.estado = 'INICIANDO';
         this.qrDataUrl = null;
         await this.publicarEstado({ mensaje: 'Iniciando navegador de WhatsApp Web en tu PC...' });
@@ -331,9 +333,38 @@ class WhatsAppBridge {
             this.estado = 'AUTENTICADO';
             this.log('🔐 [WhatsApp] Sesión autenticada correctamente.');
             await this.publicarEstado({ mensaje: 'Sesión autenticada. Cargando contactos y etiquetas...' });
+
+            if (this._authWatchdog) clearTimeout(this._authWatchdog);
+            this._authWatchdog = setTimeout(async () => {
+                if (this.estado === 'CONECTADO' || !this.client) return;
+                try {
+                    const st = await Promise.race([
+                        this.client.getState().catch(() => null),
+                        new Promise(r => setTimeout(() => r(null), 5000))
+                    ]);
+                    this.log(`⏳ [WhatsApp] Watchdog post-auth (getState=${st || 'N/A'})...`);
+                    if (st === 'CONNECTED' || this.client.info?.wid?.user) {
+                        this.inicializando = false;
+                        this.estado = 'CONECTADO';
+                        const wid = this.client.info?.wid || {};
+                        this.info = {
+                            telefono: wid.user || '',
+                            nombre: this.client.info?.pushname || 'WhatsApp Business'
+                        };
+                        this.log(`✅ [WhatsApp] Conectado vía watchdog como ${this.info.nombre} (${this.info.telefono}).`);
+                        await this.publicarEstado({ mensaje: 'WhatsApp conectado. Sincronizando contactos...' });
+                        await this.sincronizarContactosYEtiquetas().catch(() => {});
+                    } else {
+                        this.log('🔄 [WhatsApp] Reintentando conexión tras espera prolongada...');
+                        this.inicializando = false;
+                        await this.iniciar();
+                    }
+                } catch (eWd) {}
+            }, 30000);
         });
 
         this.client.on('ready', async () => {
+            if (this._authWatchdog) { clearTimeout(this._authWatchdog); this._authWatchdog = null; }
             this.inicializando = false;
             this.qrDataUrl = null;
             this.estado = 'CONECTADO';
@@ -343,7 +374,10 @@ class WhatsAppBridge {
                 nombre: this.client.info?.pushname || 'WhatsApp Business'
             };
             this.log(`✅ [WhatsApp] Conectado como ${this.info.nombre} (${this.info.telefono}).`);
-            await this.sincronizarContactosYEtiquetas();
+            await this.publicarEstado({ mensaje: 'WhatsApp conectado. Sincronizando contactos...' });
+            await this.sincronizarContactosYEtiquetas().catch(errSync => {
+                this.log('⚠️ [WhatsApp] Error parcial sincronizando contactos/etiquetas:', errSync.message);
+            });
         });
 
         this.client.on('auth_failure', async (msg) => {
@@ -382,8 +416,11 @@ class WhatsAppBridge {
             throw new Error('WhatsApp no está conectado aún.');
         }
 
-        // 1. Contactos
-        const rawContacts = await this.client.getContacts().catch(() => []);
+        // 1. Contactos (con timeout de seguridad de 20s)
+        const rawContacts = await Promise.race([
+            this.client.getContacts().catch(() => []),
+            new Promise(r => setTimeout(() => r([]), 20000))
+        ]);
         const contactosMap = new Map();
         for (const c of rawContacts) {
             if (!c || c.isGroup || !c.id || !c.id._serialized) continue;
@@ -410,7 +447,10 @@ class WhatsAppBridge {
         const etiquetasList = [];
         try {
             if (typeof this.client.getLabels === 'function') {
-                const labels = await this.client.getLabels();
+                const labels = await Promise.race([
+                    this.client.getLabels().catch(() => []),
+                    new Promise(r => setTimeout(() => r([]), 15000))
+                ]);
                 for (const lbl of labels || []) {
                     let chatsEnEtiqueta = [];
                     try {
