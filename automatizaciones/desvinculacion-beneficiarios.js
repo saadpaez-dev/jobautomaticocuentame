@@ -781,22 +781,30 @@ async function main() {
                 const asocClean = sanitizarNombreArchivo(ascNombre).toUpperCase();
                 const jardinClean = sanitizarNombreArchivo(jNombre).toUpperCase();
 
-                const enviarPostRender = (rutaApi, payloadObj) => new Promise((resolve) => {
-                    try {
-                        const urlObj = new URL(`${RENDER_API}${rutaApi}`);
-                        const body = JSON.stringify(payloadObj);
-                        const mod = urlObj.protocol === 'https:' ? https : require('http');
-                        const req = mod.request(urlObj, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-                            timeout: 15000
-                        }, (resp) => { resp.on('data', () => {}); resp.on('end', resolve); });
-                        req.on('error', () => resolve());
-                        req.on('timeout', () => { req.destroy(); resolve(); });
-                        req.write(body);
-                        req.end();
-                    } catch (e) { resolve(); }
-                });
+                const enviarPostRender = async (rutaApi, payloadObj) => {
+                    const maxIntentos = 3;
+                    for (let intento = 1; intento <= maxIntentos; intento++) {
+                        try {
+                            const urlStr = `${RENDER_API}${rutaApi}`;
+                            const ctrl = new AbortController();
+                            const tOut = setTimeout(() => ctrl.abort(), 45000);
+                            const resp = await fetch(urlStr, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(payloadObj),
+                                signal: ctrl.signal
+                            });
+                            clearTimeout(tOut);
+                            if (resp.ok) return true;
+                            const txt = await resp.text().catch(() => '');
+                            console.log(c.amarillo(`  ⚠️ Intento ${intento}/${maxIntentos} subiendo ${rutaApi} (HTTP ${resp.status}): ${txt.slice(0, 120)}`));
+                        } catch (e) {
+                            console.log(c.amarillo(`  ⚠️ Intento ${intento}/${maxIntentos} subiendo ${rutaApi}: ${e.message}`));
+                        }
+                        if (intento < maxIntentos) await new Promise(r => setTimeout(r, 2500));
+                    }
+                    return false;
+                };
 
                 try {
                     console.log(c.cyan(`\n  📸 Actualizando pantallazo de la UDS (${jNombre}) tras desvinculación...`));
@@ -1068,11 +1076,23 @@ async function main() {
                             if (fs.existsSync(path.join(__dirname, '..', '..', 'app-cuentame'))) {
                                 if (!fs.existsSync(appDesvDir)) fs.mkdirSync(appDesvDir, { recursive: true });
                                 fs.copyFileSync(panDesvPath, path.join(appDesvDir, panDesvFile));
+                                const idxLocalPath = path.join(__dirname, '..', '..', 'app-cuentame', 'docs', 'pantallazos', 'desvinculados', 'indice.json');
+                                let idxLocal = {};
+                                try { if (fs.existsSync(idxLocalPath)) idxLocal = JSON.parse(fs.readFileSync(idxLocalPath, 'utf8')) || {}; } catch (_) {}
+                                idxLocal[`${asocClean}/${panDesvFile}`] = {
+                                    asociacion: asocClean,
+                                    jardin: String(jNombre || '').trim(),
+                                    documento: String(docClean || '').trim(),
+                                    nombreCompleto: String(tarea.nino.nombreCompleto || '').trim(),
+                                    fechaDesvinculacion: String(mejorGlobal.fechaDesv || tarea.fechaRetiro || '').trim(),
+                                    actualizado: new Date().toISOString()
+                                };
+                                fs.writeFileSync(idxLocalPath, JSON.stringify(idxLocal, null, 2), 'utf8');
                             }
                         } catch (eCopy) {}
 
                         const b64Desv = fs.readFileSync(panDesvPath).toString('base64');
-                        await enviarPostRender('/api/admin/subir-pantallazo-desvinculado', {
+                        const subidoOk = await enviarPostRender('/api/admin/subir-pantallazo-desvinculado', {
                             asociacion: asocClean,
                             jardin: jNombre,
                             documento: docClean,
@@ -1081,7 +1101,11 @@ async function main() {
                             nombreArchivo: panDesvFile,
                             base64: b64Desv
                         });
-                        console.log(c.verde(`  ✅ Pantallazo de desvinculado guardado y subido (${mejorGlobal.tipoLabel} | Fecha Desv: ${mejorGlobal.fechaDesv || 'N/A'}): ${panDesvFile}`));
+                        if (subidoOk) {
+                            console.log(c.verde(`  ✅ Pantallazo de desvinculado guardado y subido a Render (${mejorGlobal.tipoLabel} | Fecha Desv: ${mejorGlobal.fechaDesv || 'N/A'}): ${panDesvFile}`));
+                        } else {
+                            console.log(c.rojo(`  ❌ Pantallazo guardado localmente pero NO se pudo subir a Render: ${panDesvFile}`));
+                        }
                     } catch (eInfo) {
                         console.log(c.amarillo(`  ⚠️ Error capturando pantallazo en Información beneficiario para ${docClean}: ${eInfo.message}`));
                     }
