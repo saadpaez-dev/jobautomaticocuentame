@@ -726,29 +726,54 @@ async function main() {
                         console.log(c.amarillo('    ⚠️ Tiempo de espera agotado esperando tabla de beneficiarios.'));
                     }
 
-                    // Buscar la fila en la tabla
-                    const filasNinos = contentFrame.locator('table[id*="gvBeneficiarios"] tr, table[id*="GridView"] tr');
-                    const numFilas = await filasNinos.count();
-                    let marcado = false;
+                    // Buscar la fila en la tabla (recorriendo todas las páginas si hay paginación en gvBeneficiarios)
+                    const buscarYMarcarEnPaginaActual = async () => {
+                        contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
+                        const filasNinos = contentFrame.locator('table[id*="gvBeneficiarios"] tr, table[id*="GridView"] tr');
+                        const numFilas = await filasNinos.count();
+                        if (numFilas > 1) {
+                            const targetDoc = String(tarea.nino.documento || '').trim();
+                            const targetName = removeAccentsStr(tarea.nino.nombreCompleto);
+                            for (let i = 1; i < numFilas; i++) {
+                                const fila = filasNinos.nth(i);
+                                const hasNestedTable = await fila.locator('table').count().catch(() => 0);
+                                if (hasNestedTable > 0) continue; // Saltar fila del paginador
+                                const rowText = await fila.innerText().catch(() => '');
+                                const cleanText = removeAccentsStr(rowText);
 
-                    if (numFilas > 1) {
-                        const targetDoc = String(tarea.nino.documento || '').trim();
-                        const targetName = removeAccentsStr(tarea.nino.nombreCompleto);
-
-                        for (let i = 1; i < numFilas; i++) {
-                            const fila = filasNinos.nth(i);
-                            const rowText = await fila.innerText().catch(() => '');
-                            const cleanText = removeAccentsStr(rowText);
-
-                            if ((targetDoc && rowText.includes(targetDoc)) || (targetName && cleanText.includes(targetName))) {
-                                const chk = fila.locator('input[type="checkbox"]').first();
-                                if (await chk.count() > 0) {
-                                    await chk.check({ force: true }).catch(() => chk.click());
-                                    console.log(c.verde(`    ✅ Fila encontrada y marcada en la tabla para ${tarea.nino.nombreCompleto}`));
-                                    marcado = true;
-                                    break;
+                                if ((targetDoc && rowText.includes(targetDoc)) || (targetName && cleanText.includes(targetName))) {
+                                    const chk = fila.locator('input[type="checkbox"]').first();
+                                    if (await chk.count() > 0) {
+                                        await chk.check({ force: true }).catch(() => chk.click());
+                                        console.log(c.verde(`    ✅ Fila encontrada y marcada en la tabla para ${tarea.nino.nombreCompleto}`));
+                                        return true;
+                                    }
                                 }
                             }
+                        }
+                        return false;
+                    };
+
+                    let marcado = await buscarYMarcarEnPaginaActual();
+                    if (!marcado) {
+                        const paginasGrid = await contentFrame.evaluate(() => {
+                            return Array.from(document.querySelectorAll('table[id*="gvBeneficiarios"] a[href*="Page$"], table[id*="GridView"] a[href*="Page$"]'))
+                                .map(a => (a.innerText || '').trim())
+                                .filter(t => /^\d+$/.test(t) && t !== '1');
+                        }).catch(() => []);
+                        const paginasUnicas = [...new Set(paginasGrid)];
+                        for (const pNum of paginasUnicas) {
+                            console.log(c.gris(`    • Buscando en página ${pNum} de la tabla de beneficiarios...`));
+                            await esperarPostBackReactivo(page, async () => {
+                                await contentFrame.evaluate((num) => {
+                                    const a = Array.from(document.querySelectorAll('table[id*="gvBeneficiarios"] a[href*="Page$"], table[id*="GridView"] a[href*="Page$"]'))
+                                        .find(el => (el.innerText || '').trim() === num);
+                                    if (a) a.click();
+                                }, pNum);
+                            }, 12000);
+                            await page.waitForTimeout(700);
+                            marcado = await buscarYMarcarEnPaginaActual();
+                            if (marcado) break;
                         }
                     }
 
@@ -956,6 +981,12 @@ async function main() {
                                         const hTexts = headerCells.map(c => (c.innerText || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase());
                                         if (!hTexts.some(t => t.includes('REGIONAL')) || !hTexts.some(t => t.includes('ESTADO'))) continue;
 
+                                        let idxEas = hTexts.findIndex(t => t.includes('ENTIDAD') || t.includes('EAS') || t.includes('ASOCIACION'));
+                                        if (idxEas === -1) idxEas = 1;
+                                        let idxUds = hTexts.findIndex(t => t.includes('UDS') || t.includes('UNIDAD'));
+                                        if (idxUds === -1) idxUds = 5;
+                                        let idxFechaVinc = hTexts.findIndex(t => t.includes('VINCULACION') || t.includes('ATENCION'));
+                                        if (idxFechaVinc === -1) idxFechaVinc = 16;
                                         let idxFechaDesv = hTexts.findIndex(t => t.includes('DESVINCULACION') || t.includes('RETIRO'));
                                         if (idxFechaDesv === -1) idxFechaDesv = 17;
                                         let idxEstado = hTexts.findIndex(t => t === 'ESTADO' || t.includes('ESTADO'));
@@ -969,8 +1000,12 @@ async function main() {
                                             if (cells.length < 15) continue;
                                             rowsData.push({
                                                 rowIndex: r,
+                                                eas: (cells[idxEas]?.innerText || '').trim(),
+                                                uds: (cells[idxUds]?.innerText || '').trim(),
+                                                fechaVinc: (cells[idxFechaVinc]?.innerText || '').trim(),
                                                 fechaDesv: (cells[idxFechaDesv]?.innerText || '').trim(),
-                                                estado: (cells[idxEstado]?.innerText || '').trim()
+                                                estado: (cells[idxEstado]?.innerText || '').trim(),
+                                                fullText: (row.innerText || '').trim()
                                             });
                                         }
                                         const pagerLinks = Array.from(tabla.querySelectorAll('a[href*="Page$"]')).map(a => ({
@@ -1005,18 +1040,36 @@ async function main() {
                                 }
                             }
 
+                            const jTargetNorm = removeAccentsStr(jNombre || '');
+                            const asocTargetNorm = removeAccentsStr(asocClean || '').replace(/_/g, ' ');
                             for (const pg of paginasEvaluadas) {
                                 for (const rw of pg.rowsData) {
-                                    const ms = parseFechaDesvMs(rw.fechaDesv);
+                                    const msDesv = parseFechaDesvMs(rw.fechaDesv);
+                                    const msVinc = parseFechaDesvMs(rw.fechaVinc);
+                                    const ms = msDesv || msVinc;
                                     const esDesv = rw.estado.toUpperCase().includes('DESVINCULAD') ? 1 : 0;
-                                    if (!mejorGlobal || ms > mejorGlobal.ms || (ms === mejorGlobal.ms && esDesv > mejorGlobal.esDesv) || (ms === mejorGlobal.ms && esDesv === mejorGlobal.esDesv && pg.pageNum >= mejorGlobal.pageNum && rw.rowIndex > mejorGlobal.rowIndex)) {
+                                    const rowNorm = removeAccentsStr(`${rw.uds} ${rw.eas} ${rw.fullText}`);
+                                    const coincideUds = (jTargetNorm && rowNorm.includes(jTargetNorm)) ? 1 : 0;
+                                    const coincideAsoc = (asocTargetNorm && rowNorm.includes(asocTargetNorm)) ? 1 : 0;
+                                    // Priorizar: 1) Coincide UDS actual + Desvinculado, 2) Coincide UDS actual, 3) Fecha más reciente
+                                    const score = (coincideUds * 4) + (coincideAsoc * 2) + esDesv;
+                                    const mejorScore = mejorGlobal ? mejorGlobal.score : -1;
+                                    if (
+                                        !mejorGlobal ||
+                                        score > mejorScore ||
+                                        (score === mejorScore && ms > mejorGlobal.ms) ||
+                                        (score === mejorScore && ms === mejorGlobal.ms && pg.pageNum >= mejorGlobal.pageNum && rw.rowIndex > mejorGlobal.rowIndex)
+                                    ) {
                                         mejorGlobal = {
                                             pageNum: pg.pageNum,
                                             rowIndex: rw.rowIndex,
                                             fechaDesv: rw.fechaDesv,
+                                            fechaVinc: rw.fechaVinc,
                                             estado: rw.estado,
+                                            coincideUds,
                                             ms,
                                             esDesv,
+                                            score,
                                             tipoLabel
                                         };
                                     }
@@ -1042,6 +1095,10 @@ async function main() {
 
                         if (!mejorGlobal) {
                             console.log(c.amarillo(`  ⚠️ No se encontraron registros en "Información beneficiario" para ${docClean}.`));
+                            continue;
+                        }
+                        if (!mejorGlobal.esDesv) {
+                            console.log(c.amarillo(`  ⚠️ El registro actual de ${jNombre} (${docClean}) sigue en estado "${mejorGlobal.estado}" — no se genera pantallazo de desvinculación hasta que quede Desvinculado.`));
                             continue;
                         }
 
