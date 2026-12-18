@@ -545,6 +545,9 @@ async function despacharComando(cmd) {
 // ─── Comunicación con la Nube (Render): Tiempo Real (SSE) + Fallback ────────
 let streamReq = null;
 let reconectarTimeout = null;
+let sseConectado = false;
+let sseFallosConsecutivos = 0;
+let pausaSondeoHasta = 0;
 
 function conectarStreamRender() {
     if (streamReq) {
@@ -558,11 +561,28 @@ function conectarStreamRender() {
 
         streamReq = https.get(streamUrl, (res) => {
             if (res.statusCode !== 200) {
-                log('warn', `Canal SSE no disponible (HTTP ${res.statusCode}). Reintentando en 5s...`);
-                programarReconexion();
+                sseConectado = false;
+                res.resume();
+                if (res.statusCode === 429) {
+                    const retryAfter = parseInt(res.headers['retry-after'] || '0', 10);
+                    const esperaMs = retryAfter > 0
+                        ? Math.min(retryAfter * 1000, 120000)
+                        : Math.min(30000 * Math.pow(2, sseFallosConsecutivos), 120000);
+                    sseFallosConsecutivos++;
+                    pausaSondeoHasta = Math.max(pausaSondeoHasta, Date.now() + 45000);
+                    log('warn', `Canal SSE limitado temporalmente (HTTP 429). Reintentando en ${Math.round(esperaMs / 1000)}s...`);
+                    programarReconexion(esperaMs);
+                } else {
+                    const esperaMs = Math.min(10000 * Math.pow(1.5, sseFallosConsecutivos), 30000);
+                    sseFallosConsecutivos++;
+                    log('warn', `Canal SSE no disponible (HTTP ${res.statusCode}). Reintentando en ${Math.round(esperaMs / 1000)}s...`);
+                    programarReconexion(esperaMs);
+                }
                 return;
             }
 
+            sseConectado = true;
+            sseFallosConsecutivos = 0;
             log('ok', `⚡ Conexión en TIEMPO REAL establecida con Render (Latencia Cero).`);
 
             let buffer = '';
@@ -578,35 +598,40 @@ function conectarStreamRender() {
             });
 
             res.on('end', () => {
-                log('warn', `Canal SSE cerrado por el servidor. Reconectando en 4s...`);
-                programarReconexion();
+                sseConectado = false;
+                log('warn', `Canal SSE cerrado por el servidor. Reconectando en 8s...`);
+                programarReconexion(8000);
             });
 
             res.on('error', (err) => {
+                sseConectado = false;
                 log('warn', `Error en canal SSE: ${err.message}. Reconectando...`);
-                programarReconexion();
+                programarReconexion(10000);
             });
         });
 
         streamReq.on('error', (err) => {
+            sseConectado = false;
             log('warn', `Fallo de conexión SSE (${err.message}). Activo fallback de consulta periódica.`);
-            programarReconexion();
+            programarReconexion(12000);
         });
 
         streamReq.setTimeout(45000, () => {
+            sseConectado = false;
             log('warn', `Timeout en canal SSE sin datos. Reiniciando stream...`);
             if (streamReq) streamReq.destroy();
         });
 
     } catch(e) {
+        sseConectado = false;
         log('err', `Error iniciando stream SSE: ${e.message}`);
-        programarReconexion();
+        programarReconexion(15000);
     }
 }
 
-function programarReconexion() {
+function programarReconexion(delayMs = 10000) {
     if (reconectarTimeout) clearTimeout(reconectarTimeout);
-    reconectarTimeout = setTimeout(conectarStreamRender, 5000);
+    reconectarTimeout = setTimeout(conectarStreamRender, delayMs);
 }
 
 async function procesarBloqueSSE(bloque) {
@@ -634,13 +659,19 @@ async function procesarBloqueSSE(bloque) {
 }
 
 async function consultarComandosEnNube() {
-    if (revisandoComandos) return;
+    if (revisandoComandos || Date.now() < pausaSondeoHasta) return;
     revisandoComandos = true;
 
     try {
         const urlStr = `${RENDER_API}/api/admin/agente/comandos-pendientes`;
         const data = await new Promise((resolve, reject) => {
-            const req = https.get(urlStr, { timeout: 6000 }, (res) => {
+            const req = https.get(urlStr, { timeout: 8000 }, (res) => {
+                if (res.statusCode === 429) {
+                    res.resume();
+                    const retryAfter = parseInt(res.headers['retry-after'] || '0', 10);
+                    pausaSondeoHasta = Date.now() + (retryAfter > 0 ? retryAfter * 1000 : 45000);
+                    return resolve(null);
+                }
                 let body = '';
                 res.on('data', chunk => body += chunk);
                 res.on('end', () => {
@@ -915,8 +946,14 @@ server.listen(PUERTO, HOST, () => {
     // 1. Iniciar conexión SSE en TIEMPO REAL con Render (Latencia Cero)
     conectarStreamRender();
 
-    // 2. Consulta periódica como respaldo (cada 3.5 segundos)
-    setInterval(consultarComandosEnNube, 3500);
+    // 2. Consulta periódica adaptativa (25s si SSE está activo, 10s si SSE está caído) para evitar HTTP 429
+    const programarSondeo = () => {
+        setTimeout(async () => {
+            await consultarComandosEnNube();
+            programarSondeo();
+        }, sseConectado ? 25000 : 10000);
+    };
+    programarSondeo();
     // Y una primera consulta inmediata de respaldo
     consultarComandosEnNube();
 
