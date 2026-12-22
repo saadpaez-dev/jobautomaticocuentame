@@ -93,7 +93,12 @@ function consolidarBaseDatos() {
         return [];
     }
 
-    let todosLosBeneficiarios = [];
+    // Ordenar de más antiguo a más reciente para que al deduplicar prevalezca el archivo más actualizado
+    archivosEncontrados.sort((a, b) => {
+        try { return fs.statSync(a.path).mtimeMs - fs.statSync(b.path).mtimeMs; } catch (_) { return 0; }
+    });
+
+    const mapaBeneficiarios = new Map();
 
     for (const item of archivosEncontrados) {
         const filePath = item.path;
@@ -148,7 +153,7 @@ function consolidarBaseDatos() {
                 };
 
                 if (reg.documento && reg.nombreUds) {
-                    todosLosBeneficiarios.push(reg);
+                    mapaBeneficiarios.set(String(reg.documento).trim(), reg);
                 }
             }
             console.log(`    ✅ Procesado "${archivo}": ${rows.length} registros.`);
@@ -156,6 +161,8 @@ function consolidarBaseDatos() {
             console.log(`    ❌ Error al leer "${archivo}": ${e.message}`);
         }
     }
+
+    const todosLosBeneficiarios = Array.from(mapaBeneficiarios.values());
 
     // 1. Guardar archivo JSON para pre-consultas super rapidas
     fs.writeFileSync(RUTA_MASTER_JSON, JSON.stringify(todosLosBeneficiarios, null, 2), 'utf-8');
