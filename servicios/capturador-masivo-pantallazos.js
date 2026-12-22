@@ -140,7 +140,6 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
 
     const filename = `RAM_${jardinClean}_${mesClean}_${anio}.png`;
     const filenameCod = codClean ? `RAM_${codClean}_${mesClean}_${anio}.png` : null;
-    const filenameSimple = `RAM_${jardinClean}.png`;
 
     const dirs = [
         path.join(__dirname, '..', 'docs', 'pantallazos', asocClean),
@@ -178,27 +177,86 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
         contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
     }
 
-    // 1. Llenar filtros base si no están puestos
+    // 1. Llenar filtros base en orden correcto: Dirección -> Regional -> Vigencia -> Contrato
     await selectDropdown(contentFrame, page, 'Direcciones', 'Primera Infancia');
     await selectDropdown(contentFrame, page, 'Regional', 'Bogota');
-    await selectDropdown(contentFrame, page, 'Centro', 'USAQUEN');
-    await selectDropdown(contentFrame, page, 'Vigencia', String(ascObj.vigenciaContrato || '2026'));
+    await selectDropdown(contentFrame, page, 'Vigencia', String(ascObj.vigenciaContrato || '2024'));
     await selectDropdown(contentFrame, page, 'Contrato', String(ascObj.numeroContrato || '1'));
-    await selectDropdown(contentFrame, page, 'Mes', mesAtencion);
-    await selectDropdown(contentFrame, page, 'Estado', 'Todos');
 
-    // 2. Seleccionar Servicio
+    // 2. Buscar Servicio (-2026 primero) y UDS
     const jMod = (jardinObj.modalidad || '').toUpperCase();
     const jNom = (nombreJardin || '').toUpperCase();
     const esAgrupado = jMod.includes('JARDIN') || jMod.includes('AGRUPAD') || jNom.includes('SALA') || jNom.includes('GRUPAL') || jNom.includes('MARAVILLAS') || jNom.includes('ESTRELLITAS') || jNom.includes('SOLECITO') || jNom.includes('ANGELITOS');
-    const servKeyword = esAgrupado ? 'JARDIN COMUNITARIO' : 'HCB';
-    await selectDropdown(contentFrame, page, 'Servicio', servKeyword);
-    await page.waitForTimeout(500);
 
-    // 3. Seleccionar UDS
-    const selUds = await selectDropdown(contentFrame, page, 'ddlUDS', codClean || nombreJardin);
-    if (!selUds) {
-        await selectDropdown(contentFrame, page, 'UDS', nombreJardin);
+    const servLoc = contentFrame.locator('select[id*="ddlNombreServicio"], select[id*="Servicio"]').first();
+    let servOpts = [];
+    for (let r = 0; r < 25; r++) {
+        servOpts = await servLoc.evaluate(s => Array.from(s.options)
+            .filter(o => o.value && o.value !== '0' && o.value !== '-1' && o.value !== '' && !o.text.toUpperCase().includes('SELECCIONE'))
+            .map(o => ({ value: o.value, text: o.text }))
+        ).catch(() => []);
+        if (servOpts.length > 0) break;
+        await page.waitForTimeout(150);
+    }
+
+    const opts2026 = servOpts.filter(o => /-2026\b/.test(o.text) || o.text.trim().endsWith('2026'));
+    const poolServ = opts2026.length > 0 ? opts2026 : servOpts;
+    const agrupados = poolServ.filter(o => o.text.includes('420269') || o.text.toUpperCase().includes('JARDIN COMUNITARIO'));
+    const tradicionales = poolServ.filter(o => o.text.includes('420267') || o.text.toUpperCase().includes('HCB'));
+    const otrosServ = poolServ.filter(o => !agrupados.some(a => a.value === o.value) && !tradicionales.some(t => t.value === o.value));
+    const servCandidatos = esAgrupado ? [...agrupados, ...tradicionales, ...otrosServ] : [...tradicionales, ...agrupados, ...otrosServ];
+
+    const uLoc = contentFrame.locator('select[id*="ddlIdContratoUnidadServicioNombreUds"], select[id*="ddlUDS"], select[id*="Uds"], select[id*="UDS"], select[id*="Unidad"]').first();
+    const nomNormTarget = (nombreJardin || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+    let udsValue = null;
+
+    for (const serv of servCandidatos) {
+        const curServ = await servLoc.evaluate(s => s.value).catch(() => '');
+        if (curServ !== serv.value) {
+            await servLoc.selectOption(serv.value).catch(() => {});
+            await page.waitForTimeout(700);
+        }
+        for (let r = 0; r < 20; r++) {
+            udsValue = await uLoc.evaluate((s, { code, name }) => {
+                const valid = Array.from(s.options).filter(o => o.value && o.value !== '0' && o.value !== '-1' && o.value !== '' && !o.text.toUpperCase().includes('SELECCIONE'));
+                if (valid.length === 0) return null;
+                let opt = valid.find(o => {
+                    const tn = o.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+                    return (code && tn.includes(code)) || (name && (tn.includes(name) || name.includes(tn)));
+                });
+                if (!opt && name) {
+                    const toks = name.split(/\s+/).filter(t => t.length > 2 && !['LOS', 'LAS', 'DEL', 'POR', 'CON'].includes(t));
+                    if (toks.length > 0) {
+                        opt = valid.find(o => {
+                            const tn = o.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+                            return toks.every(t => tn.includes(t));
+                        });
+                    }
+                }
+                return opt ? opt.value : null;
+            }, { code: codClean, name: nomNormTarget }).catch(() => null);
+            if (udsValue) break;
+            await page.waitForTimeout(150);
+        }
+        if (udsValue) {
+            await uLoc.selectOption(udsValue).catch(() => {});
+            await page.waitForTimeout(500);
+            break;
+        }
+    }
+
+    if (!udsValue) {
+        console.log(c.amarillo(`    ⚠️ No se encontró la UDS ${nombreJardin} (${codClean}) en el selector de Cuéntame.`));
+        return { success: false, motivo: 'UDS no encontrada en filtro' };
+    }
+
+    // 3. Seleccionar Mes y Estado después de UDS, y pulsar Consultar
+    await selectDropdown(contentFrame, page, 'Mes', mesAtencion);
+    await selectDropdown(contentFrame, page, 'Estado', 'Todos');
+
+    const btnBuscar = contentFrame.locator('input[type="submit"][value*="Consultar" i], input[id*="btnBuscar" i], a[id*="btnBuscar" i], img[title*="Consultar" i]').first();
+    if (await btnBuscar.count() > 0 && await btnBuscar.isVisible()) {
+        await btnBuscar.click().catch(() => {});
     }
 
     // Esperar a que la tabla o mensaje cargue
@@ -255,7 +313,9 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
         return { success: false, motivo: 'Error al capturar buffer' };
     }
 
-    // Limpiar anteriores para esta UDS
+    // Limpiar anteriores de esta UDS solo del MISMO mes (para no borrar otros meses)
+    const MESES_LISTA = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
+    const mesCleanUp = mesClean.toUpperCase();
     for (const d of dirs) {
         if (!fs.existsSync(d)) continue;
         try {
@@ -266,18 +326,20 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
                 const coincideCod = codClean && archUp.includes(codClean.toUpperCase());
                 const coincideJar = jardinClean && archUp.includes(jardinClean.toUpperCase());
                 if (coincideCod || coincideJar) {
-                    try { fs.unlinkSync(path.join(d, arch)); } catch(e) {}
+                    const tieneMes = MESES_LISTA.some(m => archUp.includes(m));
+                    if (archUp.includes(mesCleanUp) || !tieneMes) {
+                        try { fs.unlinkSync(path.join(d, arch)); } catch(e) {}
+                    }
                 }
             }
         } catch(e) {}
     }
 
-    // Guardar en todas las rutas
+    // Guardar en todas las rutas (siempre con mes en el nombre)
     for (const d of dirs) {
         try {
             fs.writeFileSync(path.join(d, filename), buffer);
             if (filenameCod) fs.writeFileSync(path.join(d, filenameCod), buffer);
-            fs.writeFileSync(path.join(d, filenameSimple), buffer);
         } catch(e) {}
     }
 
