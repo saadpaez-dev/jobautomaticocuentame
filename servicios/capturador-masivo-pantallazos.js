@@ -22,6 +22,7 @@ const { leerJardines } = require('./excel-reader');
 const { obtenerJardinesDeAsociacion } = require('./bd-beneficiarios');
 const { capturarJardin, sanitizarNombreArchivo } = require('../automatizaciones/capturar-pantallazo-jardin');
 const { sincronizarBasePantallazos } = require('./sincronizar-base-pantallazos');
+const { seleccionarDropdownReactivo, esperarPostBackReactivo } = require('./filtro-monitor');
 
 const c = {
     verde: (t) => `\x1b[32m${t}\x1b[0m`,
@@ -213,8 +214,8 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
     for (const serv of servCandidatos) {
         const curServ = await servLoc.evaluate(s => s.value).catch(() => '');
         if (curServ !== serv.value) {
-            await servLoc.selectOption(serv.value).catch(() => {});
-            await page.waitForTimeout(700);
+            await seleccionarDropdownReactivo(page, contentFrame, servLoc, serv.value, { dependienteSelector: 'select[id*="ddlIdContratoUnidadServicioNombreUds"]', nombreEtiqueta: 'Servicio' });
+            await page.waitForTimeout(400);
         }
         for (let r = 0; r < 20; r++) {
             udsValue = await uLoc.evaluate((s, { code, name }) => {
@@ -239,8 +240,8 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
             await page.waitForTimeout(150);
         }
         if (udsValue) {
-            await uLoc.selectOption(udsValue).catch(() => {});
-            await page.waitForTimeout(500);
+            await seleccionarDropdownReactivo(page, contentFrame, uLoc, udsValue, { nombreEtiqueta: 'UDS' });
+            await page.waitForTimeout(400);
             break;
         }
     }
@@ -250,30 +251,35 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
         return { success: false, motivo: 'UDS no encontrada en filtro' };
     }
 
-    // 3. Seleccionar Mes y Estado después de UDS, y pulsar Consultar
+    // 3. Seleccionar Mes y Estado después de UDS, y pulsar Lupa (Consultar) con PostBack reactivo
     await selectDropdown(contentFrame, page, 'Mes', mesAtencion);
     await selectDropdown(contentFrame, page, 'Estado', 'Todos');
 
-    const btnBuscar = contentFrame.locator('input[type="submit"][value*="Consultar" i], input[id*="btnBuscar" i], a[id*="btnBuscar" i], img[title*="Consultar" i]').first();
-    if (await btnBuscar.count() > 0 && await btnBuscar.isVisible()) {
-        await btnBuscar.click().catch(() => {});
-    }
+    const lupa = contentFrame.locator('a#btnBuscar, a#btnConsultar, input[type="image"][id*="btnConsultar" i], input[type="image"][id*="btnBuscar" i], img[title*="Consultar" i], img[title*="Buscar" i]').first();
+    await esperarPostBackReactivo(page, async () => {
+        if (await lupa.count() > 0 && await lupa.isVisible()) {
+            await lupa.click();
+        } else {
+            const genericBtn = contentFrame.locator('a:has(img[src*="list.png"]):visible, input[type="image"]:visible, img[src*="lupa"]:visible, input[type="submit"][value*="Consultar" i]').first();
+            if (await genericBtn.count() > 0) await genericBtn.click();
+        }
+    }, 15000);
 
-    // Esperar a que la tabla o mensaje cargue
-    await page.waitForTimeout(1200);
     contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
 
-    const tablaRAM = contentFrame.locator('table[id*="grdConsulta"], table[id*="gvLista"], table[id*="GridView"], table.mGrid, table[id*="Grid"]').first();
+    const tablaRAM = contentFrame.locator('table[id*="grdConsulta"], table[id*="gvLista"], table[id*="GridView"], table.mGrid, table.rgMasterTable, table[id*="Grid"]').first();
     let tablaVisible = false;
     try {
-        await tablaRAM.waitFor({ state: 'visible', timeout: 8000 });
+        await tablaRAM.waitFor({ state: 'visible', timeout: 10000 });
         tablaVisible = true;
     } catch(e) {}
 
     // Hacer clic en el lápiz para habilitar la vista de chulitos resaltados (modo edición)
     const lapiz = contentFrame.locator('input[title*="Editar" i], img[title*="Editar" i], a:has(img[src*="edit"]), input[src*="edit"], a#btnEditar, a#btnModificar, input[type="image"][id*="btnEditar" i], input[type="image"][id*="btnModificar" i], img[title*="Modificar" i], img[alt*="Editar" i], img[alt*="Modificar" i], a:has(img[src*="lapiz"])').first();
     if (await lapiz.count() > 0 && await lapiz.isVisible()) {
-        await lapiz.click().catch(() => {});
+        await esperarPostBackReactivo(page, async () => {
+            await lapiz.click().catch(() => {});
+        }, 12000);
         await page.waitForTimeout(600);
         contentFrame = page.frame({ name: 'frameContent' }) || page.frames().find(f => f.name() === 'frameContent') || page;
     }
@@ -308,9 +314,9 @@ async function capturarRAMDeJardin({ page, ascObj, jardinObj, mesAtencion = 'Nov
         buffer = await page.screenshot({ fullPage: true }).catch(() => null);
     }
 
-    if (!buffer) {
-        console.log(c.amarillo(`    ⚠️ No se pudo capturar el buffer de imagen para ${nombreJardin}`));
-        return { success: false, motivo: 'Error al capturar buffer' };
+    if (!buffer || buffer.length < 4000) {
+        console.log(c.amarillo(`    ⚠️ La tabla RAM no cargó datos para ${nombreJardin} (${buffer ? buffer.length : 0} bytes). No se guarda imagen vacía.`));
+        return { success: false, motivo: 'Sin datos en tabla RAM' };
     }
 
     // Limpiar anteriores de esta UDS solo del MISMO mes (para no borrar otros meses)
