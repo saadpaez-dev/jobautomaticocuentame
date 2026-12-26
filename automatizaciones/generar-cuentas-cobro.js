@@ -25,7 +25,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { execSync } = require("child_process");
+const { execSync, execFileSync } = require("child_process");
 const readline = require("node:readline/promises");
 const { stdin, stdout } = require("node:process");
 const ExcelJS = require("exceljs");
@@ -266,7 +266,8 @@ function generarDocx(datos, rutaSalidaDocx) {
 // Si "soffice" no esta en el PATH de Windows, probamos las rutas tipicas
 // donde LibreOffice se instala por defecto.
 const RUTAS_SOFFICE_CANDIDATAS = [
-  "soffice", // si esta en el PATH, esto es lo mas simple
+  "C:\\Program Files\\LibreOffice\\program\\soffice.com",
+  "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.com",
   "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
   "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
 ];
@@ -276,29 +277,34 @@ let rutaSofficeEncontrada = null;
 function encontrarSoffice() {
   if (rutaSofficeEncontrada) return rutaSofficeEncontrada;
   for (const candidata of RUTAS_SOFFICE_CANDIDATAS) {
-    try {
-      execSync(`"${candidata}" --version`, { stdio: "pipe" });
+    if (fs.existsSync(candidata)) {
       rutaSofficeEncontrada = candidata;
       return candidata;
-    } catch (error) {
-      // esta ruta no funciono, seguimos probando la siguiente
     }
   }
+  try {
+    const out = execSync("where soffice.com", { stdio: "pipe", windowsHide: true }).toString().trim().split(/\r?\n/)[0];
+    if (out && fs.existsSync(out)) {
+      rutaSofficeEncontrada = out;
+      return out;
+    }
+  } catch (_) {}
   return null;
 }
 
 function convertirAPdf(rutaDocx, carpetaSalida) {
   const soffice = encontrarSoffice();
-  if (!soffice) return false; // LibreOffice no esta instalado en ninguna ruta conocida
+  if (!soffice) return false;
 
   try {
-    execSync(
-      `"${soffice}" --headless --convert-to pdf --outdir "${carpetaSalida}" "${rutaDocx}"`,
-      { stdio: "pipe" }
+    execFileSync(
+      soffice,
+      ["--headless", "--norestore", "--invisible", "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir", carpetaSalida, rutaDocx],
+      { stdio: "ignore", windowsHide: true, timeout: 60000 }
     );
     return true;
   } catch (error) {
-    return false; // fallo la conversion
+    return false;
   }
 }
 
