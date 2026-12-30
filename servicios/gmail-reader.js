@@ -22,6 +22,7 @@ async function limpiarBuzon2FA(gmailUser, appPassword) {
     auth: { user: gmailUser, pass: cleanPass },
     logger: false
   });
+  c.on('error', () => {});
   
   try {
     await c.connect();
@@ -77,6 +78,7 @@ async function obtenerCodigo2FA(gmailUser, appPassword, fechaInicio) {
     auth: { user: gmailUser, pass: cleanPass },
     logger: false
   });
+  c.on('error', () => {});
   
   console.log('  📧 Conectando a Gmail para leer el código 2FA...');
   
@@ -189,6 +191,7 @@ async function obtenerContrasenaTemporal(gmailUser, appPassword, fechaInicio) {
     auth: { user: gmailUser, pass: cleanPass },
     logger: false
   });
+  c.on('error', () => {});
 
   console.log('  📧 Conectando a Gmail para leer la contraseña temporal...');
 
@@ -304,6 +307,7 @@ async function escanearTicketsMIS(gmailUser, appPassword, opciones = {}) {
     auth: { user: gmailUser, pass: cleanPass },
     logger: false
   });
+  c.on('error', () => {});
 
   const resultados = [];
   try {

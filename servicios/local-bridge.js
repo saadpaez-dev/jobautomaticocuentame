@@ -15,6 +15,13 @@
 
 'use strict';
 
+process.on('uncaughtException', (err) => {
+    console.error(`[${new Date().toLocaleTimeString()}] [WARN] Excepción capturada (agente protegido):`, err && err.message ? err.message : err);
+});
+process.on('unhandledRejection', (reason) => {
+    console.error(`[${new Date().toLocaleTimeString()}] [WARN] Promesa rechazada (agente protegido):`, reason && reason.message ? reason.message : reason);
+});
+
 const http = require('http');
 const https = require('https');
 const fs = require('fs');
